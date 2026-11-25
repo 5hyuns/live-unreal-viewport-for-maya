@@ -1,0 +1,594 @@
+#include "LuvFrameRenderer.h"
+
+#include <cstring>
+#include <limits>
+
+#include "CanvasTypes.h"
+#include "Editor.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "EngineModule.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
+#include "LegacyScreenPercentageDriver.h"
+#include "LuvDepthViewExtension.h"
+#include "LuvGpuShare.h"
+#include "LuvIpcInclude.h"
+#include "LuvLog.h"
+#include "RHI.h"
+#include "RHIGPUReadback.h"
+#include "RHIUtilities.h"
+#include "RenderingThread.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
+#include "TextureResource.h"
+
+namespace
+{
+constexpr int32 kRingSize = 3;
+
+TAutoConsoleVariable<int32> CVarCameraCutWarmup(TEXT("luv.CameraCutWarmup"), 64,
+	TEXT("Render warm-up passes of a frame with a camera cut (the first playblast frame), at least the warm-up Maya asks for. ")
+	TEXT("The cut drops all temporal history, so this frame needs more passes than the frames after it."),
+	ECVF_Default);
+
+TAutoConsoleVariable<int32> CVarFrameHistoryReset(TEXT("luv.FrameHistoryReset"), 0,
+	TEXT("N > 0: every frame with warm-up passes (playblast frames) drops temporal history at warm-up pass N - 1, so its ")
+	TEXT("image is built from its own later passes only, not reprojected from the previous frame. 0: off."),
+	ECVF_Default);
+
+TAutoConsoleVariable<float> CVarReadbackPollMs(TEXT("luv.ReadbackPollMs"), 1.0f,
+	TEXT("While a frame's readback is in flight, check every this many milliseconds whether it is finished, so the frame ")
+	TEXT("reaches Maya without waiting for the next editor tick. 0: check once per editor tick only."),
+	ECVF_Default);
+}
+
+// All members are used on the render thread only, except LastPublishedOrder,
+// PendingCount and bPollQueued.
+struct FLuvFrameRenderer::FRingState
+{
+	struct FSlot
+	{
+		TUniquePtr<FRHIGPUTextureReadback> Color;
+		TUniquePtr<FRHIGPUTextureReadback> Depth;
+		uint64 Seq = 0;
+		uint64 Order = 0;
+		uint32 Width = 0;
+		uint32 Height = 0;
+		FIntPoint AllocatedSize = FIntPoint::ZeroValue;  // size the readbacks were used for
+		bool bPending = false;
+		bool bDepthValid = false;
+		float ApplyMs = 0.0f;
+		float RenderMs = 0.0f;
+		double SubmitSeconds = 0.0;  // FPlatformTime::Seconds() when the frame was submitted
+		// Shared GPU path: the pair the frame went to and UE's fence value
+		// that marks it written (INDEX_NONE / 0: CPU readback).
+		int32 GpuPair = INDEX_NONE;
+		uint64 GpuValue = 0;
+	};
+
+	explicit FRingState(luv::ipc::ServerSession& InServer) : Server(InServer), Gpu(MakeUnique<FLuvGpuShare>(InServer))
+	{
+		for (int32 I = 0; I < kRingSize; ++I)
+		{
+			Slots[I].Color = MakeUnique<FRHIGPUTextureReadback>(TEXT("LuvColorReadback"));
+			Slots[I].Depth = MakeUnique<FRHIGPUTextureReadback>(TEXT("LuvDepthReadback"));
+		}
+	}
+
+	// Picks a free slot, or drops the oldest pending frame. A slot's
+	// readbacks keep staging textures of the size they last copied, so they
+	// are replaced when the image size changes.
+	int32 Acquire(FIntPoint Size)
+	{
+		const int32 Index = AcquireIndex();
+		FSlot& Slot = Slots[Index];
+		if (Slot.AllocatedSize != Size)
+		{
+			Slot.Color = MakeUnique<FRHIGPUTextureReadback>(TEXT("LuvColorReadback"));
+			Slot.Depth = MakeUnique<FRHIGPUTextureReadback>(TEXT("LuvDepthReadback"));
+			Slot.AllocatedSize = Size;
+		}
+		return Index;
+	}
+
+	int32 AcquireIndex()
+	{
+		int32 Oldest = 0;
+		for (int32 I = 0; I < kRingSize; ++I)
+		{
+			if (!Slots[I].bPending)
+			{
+				return I;
+			}
+			if (Slots[I].Order < Slots[Oldest].Order)
+			{
+				Oldest = I;
+			}
+		}
+		SetPending(Slots[Oldest], false);
+		return Oldest;
+	}
+
+	// Publishes finished frames in the order they were rendered.
+	void Poll()
+	{
+		for (;;)
+		{
+			int32 Next = INDEX_NONE;
+			for (int32 I = 0; I < kRingSize; ++I)
+			{
+				if (Slots[I].bPending && (Next == INDEX_NONE || Slots[I].Order < Slots[Next].Order))
+				{
+					Next = I;
+				}
+			}
+			if (Next == INDEX_NONE)
+			{
+				return;
+			}
+			FSlot& Slot = Slots[Next];
+			const bool bReady = Slot.GpuValue != 0
+				? Gpu->IsDone(Slot.GpuValue)
+				: Slot.Color->IsReady() && (!Slot.bDepthValid || Slot.Depth->IsReady());
+			if (!bReady)
+			{
+				return;
+			}
+			Publish(Slot);
+			SetPending(Slot, false);
+		}
+	}
+
+	void Publish(FSlot& Slot)
+	{
+		if (!Server.ensureResponse(Slot.Width, Slot.Height))
+		{
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Could not create the response region (%ux%u)."), Slot.Width, Slot.Height);
+			LastPublishedOrder.store(Slot.Order);  // given up: nobody waits for it any longer
+			return;
+		}
+		if (Slot.GpuValue != 0)
+		{
+			luv::protocol::SlotTiming Timing{};
+			Timing.applyMs = Slot.ApplyMs;
+			Timing.renderMs = Slot.RenderMs;
+			Timing.readbackMs = float((FPlatformTime::Seconds() - Slot.SubmitSeconds) * 1000.0);
+			const float GpuMs = float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
+			Server.publish(Slot.Seq, Timing, GpuMs, Slot.GpuValue, uint32(Slot.GpuPair));
+			LastPublishedOrder.store(Slot.Order);
+			return;
+		}
+		const luv::ipc::SlotView Out = Server.writeSlot();
+		const size_t RowBytes = size_t(Slot.Width) * 4;
+		const double CopyStart = FPlatformTime::Seconds();
+
+		int32 ColorPitchPixels = 0;
+		const uint8* Color = static_cast<const uint8*>(Slot.Color->Lock(ColorPitchPixels));
+		if (Color)
+		{
+			for (uint32 Y = 0; Y < Slot.Height; ++Y)
+			{
+				std::memcpy(Out.color + size_t(Out.colorPitch) * Y, Color + size_t(ColorPitchPixels) * 4 * Y, RowBytes);
+			}
+		}
+		Slot.Color->Unlock();
+
+		std::byte* DepthBase = reinterpret_cast<std::byte*>(Out.depth);
+		int32 DepthPitchPixels = 0;
+		const uint8* Depth = Slot.bDepthValid ? static_cast<const uint8*>(Slot.Depth->Lock(DepthPitchPixels)) : nullptr;
+		if (Depth)
+		{
+			for (uint32 Y = 0; Y < Slot.Height; ++Y)
+			{
+				std::memcpy(DepthBase + size_t(Out.depthPitch) * Y, Depth + size_t(DepthPitchPixels) * 4 * Y, RowBytes);
+			}
+		}
+		else
+		{
+			FillDepth(Out, std::numeric_limits<float>::infinity());
+		}
+		if (Slot.bDepthValid)
+		{
+			Slot.Depth->Unlock();
+		}
+
+		luv::protocol::SlotTiming Timing{};
+		Timing.applyMs = Slot.ApplyMs;
+		Timing.renderMs = Slot.RenderMs;
+		const double Now = FPlatformTime::Seconds();
+		Timing.readbackMs = float((Now - Slot.SubmitSeconds) * 1000.0);
+		Timing.copyMs = float((Now - CopyStart) * 1000.0);
+		// GPU time of the last finished RHI frame: the whole editor frame, which
+		// in a session is mostly this view's render.
+		const float GpuMs = float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
+		Server.publish(Slot.Seq, Timing, GpuMs);
+		LastPublishedOrder.store(Slot.Order);
+	}
+
+	static void FillDepth(const luv::ipc::SlotView& Out, float Value)
+	{
+		for (uint32 Y = 0; Y < Out.height; ++Y)
+		{
+			float* Row = reinterpret_cast<float*>(reinterpret_cast<std::byte*>(Out.depth) + size_t(Out.depthPitch) * Y);
+			for (uint32 X = 0; X < Out.width; ++X)
+			{
+				Row[X] = Value;
+			}
+		}
+	}
+
+	// Used when the scene cannot be rendered (no world, null RHI).
+	void PublishPlaceholder(uint64 Seq, uint64 Order, uint32 Width, uint32 Height)
+	{
+		if (!Server.ensureResponse(Width, Height))
+		{
+			LastPublishedOrder.store(Order);
+			return;
+		}
+		const luv::ipc::SlotView Out = Server.writeSlot();
+		for (uint32 Y = 0; Y < Out.height; ++Y)
+		{
+			uint32* Row = reinterpret_cast<uint32*>(Out.color + size_t(Out.colorPitch) * Y);
+			for (uint32 X = 0; X < Out.width; ++X)
+			{
+				Row[X] = 0xFF808080u;
+			}
+		}
+		FillDepth(Out, std::numeric_limits<float>::infinity());
+		Server.publish(Seq);
+		LastPublishedOrder.store(Order);
+	}
+
+	bool PairInFlight(int32 Pair) const
+	{
+		for (const FSlot& Slot : Slots)
+		{
+			if (Slot.bPending && Slot.GpuPair == Pair)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	luv::ipc::ServerSession& Server;
+	TUniquePtr<FLuvGpuShare> Gpu;
+	FSlot Slots[kRingSize];
+	// Frames are published in submit order, so every ticket up to this one is
+	// done (published or dropped for a newer frame).
+	std::atomic<uint64> LastPublishedOrder{0};
+	// Frames whose readback is in flight, and whether a poll is already queued
+	// on the render thread (read by the poll thread).
+	std::atomic<int32> PendingCount{0};
+	std::atomic<bool> bPollQueued{false};
+
+	void SetPending(FSlot& Slot, bool bPending)
+	{
+		if (Slot.bPending != bPending)
+		{
+			PendingCount.fetch_add(bPending ? 1 : -1);
+		}
+		Slot.bPending = bPending;
+	}
+};
+
+// ---------------------------------------------------------------------------
+
+FLuvFrameRenderer::FLuvFrameRenderer(luv::ipc::ServerSession& InServer)
+	: Server(InServer)
+	, Ring(std::make_shared<FRingState>(InServer))
+{
+	DepthExtension = FSceneViewExtensions::NewExtension<FLuvDepthViewExtension>();
+	ViewState.Allocate(GMaxRHIFeatureLevel);
+
+	std::shared_ptr<FRingState> RingRef = Ring;
+	PollThread = std::thread([this, RingRef]() {
+		while (!bStopPolling.load())
+		{
+			const float IntervalMs = CVarReadbackPollMs.GetValueOnAnyThread();
+			if (IntervalMs > 0.0f && RingRef->PendingCount.load() > 0 && !RingRef->bPollQueued.exchange(true))
+			{
+				ENQUEUE_RENDER_COMMAND(LuvPollSoon)([RingRef](FRHICommandListImmediate&) {
+					RingRef->bPollQueued.store(false);
+					RingRef->Poll();
+				});
+			}
+			FPlatformProcess::Sleep(IntervalMs > 0.0f ? FMath::Min(IntervalMs, 100.0f) / 1000.0f : 0.01f);
+		}
+	});
+}
+
+FLuvFrameRenderer::~FLuvFrameRenderer()
+{
+	bStopPolling.store(true);
+	if (PollThread.joinable())
+	{
+		PollThread.join();
+	}
+	FlushRenderingCommands();
+	ViewState.Destroy();
+	DepthExtension.Reset();
+	FlushRenderingCommands();
+	Ring.reset();
+}
+
+void FLuvFrameRenderer::AddReferencedObjects(FReferenceCollector& Collector)
+{
+	Collector.AddReferencedObject(Target);
+}
+
+void FLuvFrameRenderer::EnsureTarget(uint32 Width, uint32 Height)
+{
+	if (!Target)
+	{
+		Target = NewObject<UTextureRenderTarget2D>(GetTransientPackage(), NAME_None, RF_Transient);
+		Target->RenderTargetFormat = RTF_RGBA8;  // BGRA8, display-encoded output of the tonemapper
+		// A render target defaults to linear gamma, and the tonemapper then
+		// undoes its display encoding: midtones come out about a stop and a
+		// half darker than in the editor viewport. Encode for the display, as
+		// a viewport does.
+		Target->bForceLinearGamma = false;
+		Target->ClearColor = FLinearColor::Black;
+		Target->bAutoGenerateMips = false;
+		Target->InitAutoFormat(Width, Height);
+		Target->UpdateResourceImmediate(true);
+	}
+	else if (Target->SizeX != int32(Width) || Target->SizeY != int32(Height))
+	{
+		Target->ResizeTarget(Width, Height);
+	}
+}
+
+uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
+{
+	const double Start = FPlatformTime::Seconds();
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	std::shared_ptr<FRingState> RingRef = Ring;
+	const uint64 Order = ++SubmitOrder;
+
+	if (!World || !World->Scene || GUsingNullRHI)
+	{
+		const uint64 Seq = Request.Seq;
+		const uint32 W = Request.Width;
+		const uint32 H = Request.Height;
+		ENQUEUE_RENDER_COMMAND(LuvPlaceholder)([RingRef, Seq, Order, W, H](FRHICommandListImmediate&) {
+			RingRef->PublishPlaceholder(Seq, Order, W, H);
+		});
+		return Order;
+	}
+
+	EnsureTarget(Request.Width, Request.Height);
+	FTextureRenderTargetResource* TargetResource = Target->GameThread_GetRenderTargetResource();
+	const FIntPoint Size(int32(Request.Width), int32(Request.Height));
+
+	// 1. Pick a ring slot for the readbacks.
+	TSharedPtr<FLuvDepthViewExtension, ESPMode::ThreadSafe> Extension = DepthExtension;
+	TSharedPtr<int32, ESPMode::ThreadSafe> SlotIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
+	ENQUEUE_RENDER_COMMAND(LuvBeginFrame)([RingRef, SlotIndex, Size](FRHICommandListImmediate&) {
+		*SlotIndex = RingRef->Acquire(Size);
+		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
+		Slot.GpuValue = 0;
+		Slot.GpuPair = RingRef->Gpu->AcquirePair(Size, [&RingRef](int32 Pair) { return RingRef->PairInFlight(Pair); });
+	});
+
+	// A camera cut starts from a new view state: its frame index drives the
+	// jitter and noise sequences, so the same playblast gives the same pixels
+	// whatever was rendered before it.
+	if (Request.bCameraCut)
+	{
+		ViewState.Destroy();
+		ViewState.Allocate(GMaxRHIFeatureLevel);
+	}
+
+	// 2. Render the editor world with Maya's camera: the warm-up passes, then
+	// the pass that is read back. Each pass gets its own scene frame number,
+	// so temporal history advances as over that many frames. The depth pass
+	// runs on the last pass only (its target is set just before it).
+	uint32 Warmup = Request.WarmupPasses;
+	if (Request.bCameraCut)
+	{
+		Warmup = FMath::Max<uint32>(Warmup, uint32(FMath::Max(CVarCameraCutWarmup.GetValueOnGameThread(), 0)));
+	}
+	const uint32 Passes = FMath::Min<uint32>(Warmup, 256) + 1;
+	const int32 ResetSetting = CVarFrameHistoryReset.GetValueOnGameThread();
+	const uint32 ResetPass = Request.bCameraCut ? 0u
+		: (Warmup > 0 && ResetSetting > 0) ? FMath::Min<uint32>(uint32(ResetSetting - 1), Passes - 2)
+										   : MAX_uint32;
+	// Auto exposure adapts by the view family's time step. For interactive
+	// frames that is the time since the previous one (UE's own viewport
+	// renders every editor tick; this view renders only when Maya asks), and
+	// the warm-up passes of a still view each stand for a longer step, so its
+	// exposure reaches the level it would have in the editor viewport.
+	// Playblast frames keep the fixed step of the world.
+	constexpr float kMaxFrameAdapt = 0.25f;
+	constexpr float kWarmupAdapt = 0.25f;
+	float FrameAdapt = -1.0f;
+	float WarmupAdapt = -1.0f;
+	if (!Request.bDeterministic)
+	{
+		const double Now = FPlatformTime::Seconds();
+		FrameAdapt = LastInteractiveSeconds > 0.0 ? float(FMath::Clamp(Now - LastInteractiveSeconds, 0.0, double(kMaxFrameAdapt))) : 0.0f;
+		LastInteractiveSeconds = Now;
+		WarmupAdapt = kWarmupAdapt;
+		if (Warmup > 0)
+		{
+			FrameAdapt = kWarmupAdapt;
+		}
+	}
+	for (uint32 Pass = 0; Pass + 1 < Passes; ++Pass)
+	{
+		RenderPass(World, TargetResource, Request, Pass == ResetPass, WarmupAdapt);
+	}
+	ENQUEUE_RENDER_COMMAND(LuvReadbackPass)([RingRef, Extension, SlotIndex, Size](FRHICommandListImmediate&) {
+		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
+		if (Slot.GpuPair != INDEX_NONE)
+		{
+			Extension->SetTextureTarget_RenderThread(RingRef->Gpu->Depth(Slot.GpuPair), Size);
+		}
+		else
+		{
+			Extension->SetTarget_RenderThread(Slot.Depth.Get(), Size);
+		}
+	});
+	RenderPass(World, TargetResource, Request, Request.bCameraCut && Passes == 1, FrameAdapt);
+
+	// 3. Queue the color readback and mark the slot pending.
+	const uint64 Seq = Request.Seq;
+	const uint32 W = Request.Width;
+	const uint32 H = Request.Height;
+	const float ApplyMs = float(Request.ApplyMs);
+	const double SubmitSeconds = FPlatformTime::Seconds();
+	const float RenderMs = float((SubmitSeconds - Start) * 1000.0);
+	ENQUEUE_RENDER_COMMAND(LuvEndFrame)([RingRef, Extension, SlotIndex, TargetResource, Seq, Order, W, H, ApplyMs,
+											RenderMs, SubmitSeconds](FRHICommandListImmediate& RHICmdList) {
+		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
+		// The depth pass clears its target once it has run. If it is still
+		// set, the renderer took a path without a deferred base pass.
+		const bool bDepthRan = !Extension->HasTarget_RenderThread();
+		Extension->SetTarget_RenderThread(nullptr, FIntPoint::ZeroValue);
+		if (Slot.GpuPair != INDEX_NONE)
+		{
+			TransitionAndCopyTexture(RHICmdList, TargetResource->GetRenderTargetTexture(), RingRef->Gpu->Color(Slot.GpuPair), FRHICopyTextureInfo());
+			Slot.GpuValue = RingRef->Gpu->EndFrame(RHICmdList, Slot.GpuPair);
+		}
+		else
+		{
+			Slot.Color->EnqueueCopy(RHICmdList, TargetResource->GetRenderTargetTexture());
+		}
+		Slot.Seq = Seq;
+		Slot.Width = W;
+		Slot.Height = H;
+		Slot.Order = Order;
+		Slot.bDepthValid = bDepthRan;
+		Slot.ApplyMs = ApplyMs;
+		Slot.RenderMs = RenderMs;
+		Slot.SubmitSeconds = SubmitSeconds;
+		RingRef->SetPending(Slot, true);
+		// Hand the copy to the GPU now rather than at the end of the render
+		// thread's frame, so its fence can signal as soon as the GPU is done.
+		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
+	});
+
+	LastRenderMsValue = (FPlatformTime::Seconds() - Start) * 1000.0;
+	return Order;
+}
+
+// Turns off the effects Maya asked to leave out of the view.
+static void ApplyViewOptions(uint32 Flags, FEngineShowFlags& ShowFlags)
+{
+	using namespace luv::protocol;
+	if (Flags & kViewNoMotionBlur) ShowFlags.SetMotionBlur(false);
+	if (Flags & kViewNoBloom) ShowFlags.SetBloom(false);
+	if (Flags & kViewNoLensFlares) ShowFlags.SetLensFlares(false);
+	if (Flags & kViewNoVignette) ShowFlags.SetVignette(false);
+	if (Flags & kViewNoFog)
+	{
+		ShowFlags.SetFog(false);
+		ShowFlags.SetVolumetricFog(false);
+	}
+	if (Flags & kViewNoAmbientOcclusion) ShowFlags.SetAmbientOcclusion(false);
+	if (Flags & kViewNoFilmGrain) ShowFlags.SetGrain(false);
+}
+
+void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* TargetResource,
+	const FLuvViewRequest& Request, bool bCameraCut, float AdaptSeconds)
+{
+	const FIntPoint Size(int32(Request.Width), int32(Request.Height));
+	const LuvCoords::FCameraPose Pose = LuvCoords::CameraToUE(Request.CameraWorld, Request.Up);
+	const FMatrix Projection = LuvCoords::ProjectionToUE(Request.Projection, Request.bOrtho, Request.NearClip, Request.FarClip);
+
+	FEngineShowFlags ShowFlags(ESFIM_Game);
+	const EViewModeIndex ViewMode = Request.OutputMode == 1 ? VMI_Unlit
+		: Request.OutputMode == 2 || Request.OutputMode == 3 ? VMI_VisualizeBuffer
+															 : VMI_Lit;
+	ApplyViewMode(ViewMode, true, ShowFlags);
+	EngineShowFlagOverride(ESFIM_Game, ViewMode, ShowFlags, false);  // as a level viewport does
+	ApplyViewOptions(Request.ViewFlags, ShowFlags);
+	const FGameTime WorldTime = World->GetTime();
+	const FGameTime Time = AdaptSeconds < 0.0f ? WorldTime
+		: FGameTime::CreateDilated(WorldTime.GetRealTimeSeconds(), AdaptSeconds, WorldTime.GetWorldTimeSeconds(), AdaptSeconds);
+	FSceneViewFamilyContext Family(FSceneViewFamily::ConstructionValues(TargetResource, World->Scene, ShowFlags)
+									   .SetTime(Time)
+									   .SetRealtimeUpdate(true));
+	// The engine's own view extensions, as a level viewport gathers them:
+	// without them, Landscape never computes its per-view LOD and draws its
+	// components as loose tilted quads.
+	Family.ViewExtensions = GEngine->ViewExtensions->GatherActiveExtensions(FSceneViewExtensionContext(World->Scene));
+	Family.ViewExtensions.Add(DepthExtension.ToSharedRef());
+	for (const FSceneViewExtensionRef& Extension : Family.ViewExtensions)
+	{
+		Extension->SetupViewFamily(Family);
+	}
+	const float Fraction = FMath::Clamp(Request.ScreenPercentage / 100.0f,
+		ISceneViewFamilyScreenPercentage::kMinResolutionFraction, ISceneViewFamilyScreenPercentage::kMaxResolutionFraction);
+	Family.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(Family, Fraction));
+	if (Request.ViewFlags & luv::protocol::kViewFixedExposure)
+	{
+		// As the editor viewport's fixed exposure.
+		Family.ExposureSettings.bFixed = true;
+		Family.ExposureSettings.FixedEV100 = Request.FixedEV100;
+	}
+
+	FSceneViewInitOptions Options;
+	Options.ViewFamily = &Family;
+	Options.SetViewRectangle(FIntRect(FIntPoint::ZeroValue, Size));
+	Options.ViewOrigin = Pose.Location;
+	Options.ViewRotationMatrix = LuvCoords::ViewRotationMatrixForPose(Pose);
+	Options.ProjectionMatrix = Projection;
+	Options.SceneViewStateInterface = ViewState.GetReference();
+	Options.BackgroundColor = FLinearColor::Black;
+	Options.FOV = Options.DesiredFOV = Request.bOrtho ? 90.0f : LuvCoords::HorizontalFovDegrees(Request.Projection);
+	Options.bInCameraCut = bCameraCut;
+
+	FSceneView* View = new FSceneView(Options);
+	if (ViewMode == VMI_VisualizeBuffer)
+	{
+		View->CurrentBufferVisualizationMode = Request.OutputMode == 2 ? FName(TEXT("WorldNormal")) : FName(TEXT("SceneDepth"));
+	}
+	Family.Views.Add(View);
+	View->StartFinalPostprocessSettings(Pose.Location);
+	View->FinalPostProcessSettings.AutoExposureBias += Request.ExposureCompensation;
+	if (Request.bDepthOfField)
+	{
+		FPostProcessSettings& Post = View->FinalPostProcessSettings;
+		Post.DepthOfFieldFstop = Request.FStop;
+		Post.DepthOfFieldFocalDistance = Request.FocusDistance;
+		Post.DepthOfFieldSensorWidth = Request.SensorWidthMm;
+	}
+	View->EndFinalPostprocessSettings(Options);
+	for (const FSceneViewExtensionRef& Extension : Family.ViewExtensions)
+	{
+		Extension->SetupView(Family, *View);
+	}
+
+	FCanvas Canvas(TargetResource, nullptr, World, World->GetFeatureLevel());
+	GetRendererModule().BeginRenderingViewFamily(&Canvas, &Family);
+}
+
+void FLuvFrameRenderer::Poll()
+{
+	std::shared_ptr<FRingState> RingRef = Ring;
+	ENQUEUE_RENDER_COMMAND(LuvPoll)([RingRef](FRHICommandListImmediate&) { RingRef->Poll(); });
+}
+
+bool FLuvFrameRenderer::WaitForFrame(uint64 Ticket, double TimeoutSeconds)
+{
+	const double Deadline = FPlatformTime::Seconds() + TimeoutSeconds;
+	while (Ring->LastPublishedOrder.load() < Ticket)
+	{
+		Poll();
+		FlushRenderingCommands();
+		if (Ring->LastPublishedOrder.load() >= Ticket)
+		{
+			break;
+		}
+		if (FPlatformTime::Seconds() > Deadline)
+		{
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Frame (ticket %llu) was not ready within %.1f s."), (unsigned long long)Ticket, TimeoutSeconds);
+			return false;
+		}
+		FPlatformProcess::Sleep(0.001f);
+	}
+	return true;
+}

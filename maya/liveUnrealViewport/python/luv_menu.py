@@ -1,0 +1,174 @@
+"""The "Live Unreal" menu in Maya's main window.
+
+The plug-in calls install() when it loads in interactive Maya and remove()
+when it unloads. Every item runs an existing liveUnrealViewport command or
+sets an attribute the plug-in reads; the functions are usable without the
+menu (and are what the menu check calls).
+"""
+import maya.cmds as cmds
+import maya.mel as mel
+
+MENU = "luvMainMenu"
+RENDERER = "liveUnrealViewportOverride"
+
+
+def editors():
+    """The UE editors serving Maya: dicts with pid, project, projectFile, mayaPid (0 = free)."""
+    result = []
+    for entry in cmds.liveUnrealViewport(listEditors=True) or []:
+        pid, project, project_file, maya_pid = entry.split("\t")
+        result.append({"pid": int(pid), "project": project, "projectFile": project_file,
+                       "mayaPid": int(maya_pid)})
+    return result
+
+
+def _editor_label(editor):
+    label = "%s (pid %d)" % (editor["project"] or "?", editor["pid"])
+    return label + " - in use" if editor["mayaPid"] else label
+
+
+def choose_editor(found=None):
+    """Asks which of several free editors to use; returns its pid, or None."""
+    free = [e for e in (found if found is not None else editors()) if not e["mayaPid"]]
+    if not free:
+        return None
+    buttons = [_editor_label(e) for e in free] + ["Cancel"]
+    answer = cmds.confirmDialog(title="Connect to UE", message="Several Unreal Editors are running.\nConnect to:",
+                                button=buttons, defaultButton=buttons[0], cancelButton="Cancel",
+                                dismissString="Cancel")
+    for editor, label in zip(free, buttons):
+        if answer == label:
+            return editor["pid"]
+    return None
+
+
+def connect(editor=None):
+    """Connects to UE. editor: a process id or project name; without it the
+    only free editor is used, or, when several are free, the user picks one."""
+    if editor is None:
+        free = [e for e in editors() if not e["mayaPid"]]
+        if len(free) > 1:
+            if cmds.about(batch=True):
+                return cmds.liveUnrealViewport(connect=True)  # warns with the list
+            editor = choose_editor(free)
+            if editor is None:
+                return cmds.liveUnrealViewport(status=True)
+    if editor is None:
+        return cmds.liveUnrealViewport(connect=True)
+    return cmds.liveUnrealViewport(connect=True, editor=str(editor))
+
+
+def disconnect():
+    return cmds.liveUnrealViewport(disconnect=True)
+
+
+def status():
+    text = cmds.liveUnrealViewport(status=True, verbose=True)
+    print(text)
+    return text
+
+
+def use_in_panel(panel=None, on=True):
+    """Sets the given (or focused) model panel's renderer to UE, or back to Viewport 2.0."""
+    panel = panel or cmds.getPanel(withFocus=True)
+    if not panel or cmds.getPanel(typeOf=panel) != "modelPanel":
+        visible = cmds.getPanel(visiblePanels=True) or []
+        panel = next((p for p in visible if cmds.getPanel(typeOf=p) == "modelPanel"), None)
+    if not panel:
+        cmds.warning("Live Unreal Viewport: no model panel to use")
+        return None
+    cmds.modelEditor(panel, edit=True, rendererOverrideName=RENDERER if on else "")
+    return panel
+
+
+def settings_node():
+    node = cmds.liveUnrealViewport(settingsNode=True)
+    cmds.select(node)
+    return node
+
+
+def _selected_mesh_shapes():
+    shapes = cmds.ls(selection=True, dagObjects=True, type="mesh", noIntermediate=True) or []
+    if not shapes:
+        cmds.warning("Live Unreal Viewport: select one or more polygon meshes")
+    return shapes
+
+
+def set_mesh_flag(attr, value, shapes=None):
+    """Adds the bool attribute (luvCollision or luvMayaOnly) when missing and sets it."""
+    shapes = shapes if shapes is not None else _selected_mesh_shapes()
+    for shape in shapes:
+        if not cmds.attributeQuery(attr, node=shape, exists=True):
+            cmds.addAttr(shape, longName=attr, attributeType="bool")
+        cmds.setAttr(shape + "." + attr, bool(value))
+    return shapes
+
+
+def create_engine_actor():
+    node = cmds.createNode("luvEngineActor")
+    cmds.select(node)
+    return node
+
+
+def bake_selection():
+    ids = []
+    for shape in _selected_mesh_shapes():
+        ids.append(cmds.liveUnrealViewport(bake=shape))
+    return ids
+
+
+def pull_camera(camera=None):
+    if camera is None:
+        panel = cmds.getPanel(withFocus=True)
+        if panel and cmds.getPanel(typeOf=panel) == "modelPanel":
+            camera = cmds.modelEditor(panel, query=True, camera=True)
+    if not camera:
+        cmds.warning("Live Unreal Viewport: no camera to pull to")
+        return None
+    return cmds.liveUnrealViewport(pullCamera=camera)
+
+
+def live_panel():
+    import luv_panel
+    return luv_panel.show()
+
+
+def material_window():
+    import luv_materials
+    return luv_materials.show()
+
+
+# The menu holds the Live Panel and the tools the panel does not cover.
+# Connecting, choosing the viewport and the scene options live in the panel;
+# the functions above stay for scripts.
+ITEMS = [
+    ("Live Panel...", live_panel),
+    None,
+    ("Material Window", material_window),
+    ("Create Engine Actor", create_engine_actor),
+    ("Pull UE Camera to This Panel's Camera", pull_camera),
+    ("Bake Selection to Static Mesh", bake_selection),
+    None,
+    ("Collision On for Selection", lambda: set_mesh_flag("luvCollision", True)),
+    ("Collision Off for Selection", lambda: set_mesh_flag("luvCollision", False)),
+    ("Maya Only On for Selection", lambda: set_mesh_flag("luvMayaOnly", True)),
+    ("Maya Only Off for Selection", lambda: set_mesh_flag("luvMayaOnly", False)),
+]
+
+
+def install():
+    remove()
+    parent = mel.eval("$luvTmp = $gMainWindow")
+    cmds.menu(MENU, parent=parent, label="Live Unreal", tearOff=True)
+    for item in ITEMS:
+        if item is None:
+            cmds.menuItem(divider=True, parent=MENU)
+        else:
+            label, fn = item
+            cmds.menuItem(label=label, parent=MENU, command=lambda *_, f=fn: f())
+    return MENU
+
+
+def remove():
+    if cmds.menu(MENU, exists=True):
+        cmds.deleteUI(MENU, menu=True)

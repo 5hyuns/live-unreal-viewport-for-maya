@@ -1,0 +1,81 @@
+// Automation tests for the streamed-mesh conversion (no GPU needed). Run with:
+//   UnrealEditor-Cmd <uproject> -nullrhi -unattended
+//     -ExecCmds="Automation RunTests LiveUnrealViewport.Mesh" -testexit="Automation Test Queue Empty"
+#include "LuvMeshData.h"
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#define LUV_TEST_FLAGS (EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+using LuvCoords::EMayaUp;
+using luv::protocol::MeshSection;
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMeshTopologyTest, "LiveUnrealViewport.Mesh.Topology", LUV_TEST_FLAGS)
+bool FLuvMeshTopologyTest::RunTest(const FString& Parameters)
+{
+	// A quad in Maya's XZ plane (Y-up), two triangles, two sections.
+	const uint32 Indices[6] = {0, 1, 2, 2, 1, 3};
+	const float UV[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.25f};
+	const MeshSection Sections[2] = {{11, 0, 3}, {22, 3, 3}};
+	const float Min[3] = {-1.0f, 0.0f, -2.0f};
+	const float Max[3] = {1.0f, 0.5f, 2.0f};
+	FLuvMeshTopologyData Out;
+	LuvMeshConvert::Topology(EMayaUp::Y, 0x1234, 4, Indices, UV, Sections, Min, Max, Out);
+
+	TestEqual(TEXT("hash"), Out.Hash, uint64(0x1234));
+	TestEqual(TEXT("vertex count"), Out.NumVertices, 4u);
+	// Index order is kept.
+	for (int32 I = 0; I < 6; ++I)
+	{
+		TestEqual(*FString::Printf(TEXT("index %d"), I), Out.Indices[I], Indices[I]);
+	}
+	// V runs the other way in UE.
+	TestTrue(TEXT("uv 0"), Out.UV0[0].Equals(FVector2f(0.0f, 1.0f)));
+	TestTrue(TEXT("uv 3"), Out.UV0[3].Equals(FVector2f(1.0f, 0.75f)));
+	TestEqual(TEXT("sections"), Out.Sections.Num(), 2);
+	TestEqual(TEXT("section 1 slot"), Out.Sections[1].SlotId, uint64(22));
+	TestEqual(TEXT("section 1 first"), Out.Sections[1].FirstIndex, 3u);
+	// Y-up (x, y, z) -> (x, z, y).
+	TestTrue(TEXT("bounds min"), Out.LocalBounds.Min.Equals(FVector3f(-1.0f, -2.0f, 0.0f)));
+	TestTrue(TEXT("bounds max"), Out.LocalBounds.Max.Equals(FVector3f(1.0f, 2.0f, 0.5f)));
+
+	// Z-up negates y, so the box corners swap on that axis.
+	FLuvMeshTopologyData OutZ;
+	LuvMeshConvert::Topology(EMayaUp::Z, 1, 4, Indices, UV, Sections, Min, Max, OutZ);
+	TestTrue(TEXT("z-up bounds min"), OutZ.LocalBounds.Min.Equals(FVector3f(-1.0f, -0.5f, -2.0f)));
+	TestTrue(TEXT("z-up bounds max"), OutZ.LocalBounds.Max.Equals(FVector3f(1.0f, 0.0f, 2.0f)));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMeshFrameTest, "LiveUnrealViewport.Mesh.Frame", LUV_TEST_FLAGS)
+bool FLuvMeshFrameTest::RunTest(const FString& Parameters)
+{
+	const float Positions[9] = {1.0f, 2.0f, 3.0f, -4.0f, 0.0f, 5.0f, 0.0f, 10.0f, 0.0f};
+	const float Normals[9] = {0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.6f, 0.8f, 0.0f};  // the second is not unit length
+	const uint32 NewIndices[3] = {0, 1, 2};
+	FLuvMeshFrameData Out;
+	LuvMeshConvert::Frame(EMayaUp::Y, 7, 3, Positions, Normals, {}, NewIndices, Out);
+
+	TestTrue(TEXT("position 0"), Out.Positions[0].Equals(FVector3f(1.0f, 3.0f, 2.0f)));
+	TestTrue(TEXT("position 1"), Out.Positions[1].Equals(FVector3f(-4.0f, 5.0f, 0.0f)));
+	TestTrue(TEXT("normal 0 (Maya up is UE up)"), Out.TangentZ[0].Equals(FVector3f(0.0f, 0.0f, 1.0f)));
+	TestTrue(TEXT("normal 1 normalized"), Out.TangentZ[1].Equals(FVector3f(0.0f, 1.0f, 0.0f)));
+	for (int32 V = 0; V < 3; ++V)
+	{
+		const FVector3f X = Out.TangentX[V], Y = Out.TangentY[V], Z = Out.TangentZ[V];
+		TestTrue(*FString::Printf(TEXT("tangent %d unit"), V), FMath::IsNearlyEqual(X.Size(), 1.0f, 1e-5f));
+		TestTrue(*FString::Printf(TEXT("tangent %d orthogonal"), V), FMath::Abs(FVector3f::DotProduct(X, Z)) < 1e-5f);
+		TestTrue(*FString::Printf(TEXT("bitangent %d orthogonal"), V),
+			FMath::Abs(FVector3f::DotProduct(Y, Z)) < 1e-5f && FMath::Abs(FVector3f::DotProduct(Y, X)) < 1e-5f);
+	}
+	TestTrue(TEXT("bounds"), Out.LocalBounds.Max.Equals(FVector3f(1.0f, 5.0f, 10.0f)));
+	TestTrue(TEXT("indices kept"), Out.Indices.Num() == 3 && Out.Indices[1] == 1u && Out.Indices[2] == 2u);
+
+	FLuvMeshFrameData NoIndices;
+	LuvMeshConvert::Frame(EMayaUp::Y, 7, 3, Positions, Normals, {}, {}, NoIndices);
+	TestEqual(TEXT("no indices when none were sent"), NoIndices.Indices.Num(), 0);
+	return true;
+}
+
+#endif  // WITH_DEV_AUTOMATION_TESTS

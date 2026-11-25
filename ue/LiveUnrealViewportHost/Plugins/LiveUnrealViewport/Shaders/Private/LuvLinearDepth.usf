@@ -1,0 +1,31 @@
+// Converts scene depth (device Z, reversed) to linear view depth in cm.
+// Pixels with no geometry (device Z = 0, the infinite far plane) get +inf.
+#include "/Engine/Public/Platform.ush"
+
+Texture2D<float> SceneDepth;
+RWTexture2D<float> OutDepth;
+float4 InvDeviceZToWorldZ;
+int2 SrcOffset;
+int2 OutSize;
+
+[numthreads(8, 8, 1)]
+void MainCS(uint2 Id : SV_DispatchThreadID)
+{
+	if (Id.x >= (uint)OutSize.x || Id.y >= (uint)OutSize.y)
+	{
+		return;
+	}
+	const float DeviceZ = SceneDepth.Load(int3(int2(Id) + SrcOffset, 0));
+	float Depth;
+	if (DeviceZ <= 0.0f)
+	{
+		Depth = asfloat(0x7f800000);
+	}
+	else
+	{
+		// Same formula as ConvertFromDeviceZ() in Common.ush.
+		Depth = DeviceZ * InvDeviceZToWorldZ.x + InvDeviceZToWorldZ.y
+			+ 1.0f / (DeviceZ * InvDeviceZToWorldZ.z - InvDeviceZToWorldZ.w);
+	}
+	OutDepth[Id] = Depth;
+}

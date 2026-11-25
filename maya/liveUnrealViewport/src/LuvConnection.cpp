@@ -1,0 +1,153 @@
+#include "LuvConnection.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+#include <maya/M3dView.h>
+#include <maya/MConditionMessage.h>
+#include <maya/MGlobal.h>
+
+#include "LuvRenderOverride.h"
+
+namespace luv {
+
+namespace {
+
+long long nowMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// Tests run beside a real session by setting LUV_IPC_SUFFIX.
+std::wstring suffixFromEnvironment() {
+    wchar_t* value = nullptr;
+    size_t length = 0;
+    if (_wdupenv_s(&value, &length, L"LUV_IPC_SUFFIX") != 0 || !value) return {};
+    std::wstring s(value);
+    free(value);
+    return s;
+}
+
+const char* describe(ipc::ConnectResult r) {
+    switch (r) {
+        case ipc::ConnectResult::NoServer: return "Unreal Editor with the Live Unreal Viewport plugin is not running.";
+        case ipc::ConnectResult::AlreadyAttached: return "Another Maya session is already connected to that Unreal Editor.";
+        case ipc::ConnectResult::SeveralServers:
+            return "Several Unreal Editors are running; choose one with -editor (pid or project name):";
+        case ipc::ConnectResult::VersionMismatch: return "The Unreal plugin uses a different protocol version; update both plugins.";
+        default: return "Could not create the shared memory for the connection.";
+    }
+}
+
+}  // namespace
+
+LuvConnection& LuvConnection::get() {
+    static LuvConnection instance;
+    return instance;
+}
+
+LuvConnection::~LuvConnection() { disconnect(); }
+
+std::vector<ipc::ServerInfo> LuvConnection::editors() { return ipc::listServers(suffixFromEnvironment()); }
+
+std::string LuvConnection::connect(uint32_t uePid) {
+    if (isConnected()) {
+        if (uePid == 0 || client_->serverPid() == uePid) return {};
+        // Switching editors: keep the current one unless the other is free.
+        bool free = false;
+        for (const ipc::ServerInfo& s : editors()) free |= s.pid == uePid && s.mayaPid == 0;
+        if (!free) return "That Unreal Editor is not running or another Maya session is connected to it.";
+    }
+    disconnect();  // clears a session whose UE went away, or leaves for another editor
+
+    auto client = std::make_unique<ipc::ClientSession>();
+    const std::wstring suffix = suffixFromEnvironment();
+    ipc::ConnectResult r = uePid ? client->connectTo(uePid, suffix) : client->connect(suffix);
+    if (r == ipc::ConnectResult::SeveralServers) {
+        std::string text = describe(r);
+        for (const ipc::ServerInfo& s : ipc::listServers(suffix)) {
+            text += " " + (s.projectName.empty() ? std::string("?") : s.projectName) + " (pid " +
+                    std::to_string(s.pid) + (s.mayaPid ? ", in use" : "") + ");";
+        }
+        text.pop_back();
+        return text;
+    }
+    if (r != ipc::ConnectResult::Ok) return describe(r);
+
+    client_ = std::move(client);
+    ++connectionId_;
+    serverAlive_ = true;
+    refreshQueued_ = false;
+    redrawPanel_.clear();
+    stopEvent_ = ipc::Handle(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    wakeEvent_ = ipc::Handle(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    redrawAtMs_ = 0;
+    watcher_ = std::thread([this] { watch(); });
+    return {};
+}
+
+void LuvConnection::disconnect() {
+    if (watcher_.joinable()) {
+        SetEvent(stopEvent_.get());
+        watcher_.join();
+    }
+    stopEvent_.reset();
+    wakeEvent_.reset();
+    if (client_) client_->disconnect();
+    client_.reset();
+    serverAlive_ = false;
+}
+
+bool LuvConnection::isConnected() const {
+    return client_ && serverAlive_ && !client_->serverDied();
+}
+
+void LuvConnection::watch() {
+    HANDLE handles[4] = {stopEvent_.get(), client_->frameReadyEvent(), client_->serverProcess(), wakeEvent_.get()};
+    for (;;) {
+        const long long at = redrawAtMs_;
+        const DWORD timeout = at == 0 ? INFINITE : DWORD(std::max(0LL, at - nowMs()));
+        DWORD r = WaitForMultipleObjects(4, handles, FALSE, timeout);
+        if (r == WAIT_OBJECT_0) return;  // disconnect() asked us to stop
+        if (r == WAIT_OBJECT_0 + 2) {     // UE exited
+            serverAlive_ = false;
+            queueRefresh();
+            return;
+        }
+        if (r == WAIT_OBJECT_0 + 1) {
+            queueRefresh();
+        } else if (r == WAIT_TIMEOUT) {
+            long long expected = at;
+            if (redrawAtMs_.compare_exchange_strong(expected, 0)) queueRefresh();
+        } else if (r != WAIT_OBJECT_0 + 3) {
+            return;
+        }
+    }
+}
+
+void LuvConnection::redrawAfter(std::chrono::milliseconds delay) {
+    redrawAtMs_ = std::max(1LL, nowMs() + delay.count());
+    if (wakeEvent_) SetEvent(wakeEvent_.get());
+}
+
+// At most one redraw task waits in Maya's idle queue: frames that arrive
+// while Maya is busy redraw once when it gets back to its event loop.
+void LuvConnection::queueRefresh() {
+    if (refreshQueued_.exchange(true)) return;
+    MGlobal::executeTaskOnIdle(redrawOnIdle, nullptr, MGlobal::kHighIdlePriority);
+}
+
+// Redraws the live panel that asked UE last. `refresh -cv` would draw the
+// active view only, and only when Maya sees a change in it: a UE frame that
+// arrives after the camera stopped (the settled image) would wait for the
+// next user action. A playblast draws its own frames.
+void LuvConnection::redrawOnIdle(void*) {
+    LuvConnection& self = get();
+    self.refreshQueued_ = false;
+    if (MConditionMessage::getConditionState("playblasting") || self.redrawPanel_.length() == 0) return;
+    M3dView view;
+    if (M3dView::getM3dViewFromModelPanel(self.redrawPanel_, view) != MS::kSuccess) return;
+    if (view.renderOverrideName() == LuvRenderOverride::kName) view.refresh(false, true);
+}
+
+}  // namespace luv

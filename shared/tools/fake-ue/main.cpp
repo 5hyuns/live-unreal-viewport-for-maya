@@ -1,0 +1,387 @@
+// fake-ue: stands in for the UE plugin while the Maya side is developed.
+//
+// Answers every request with a checkerboard color image and a depth image
+// that rises from 100 cm (left) to 1000 cm (right), top 10 % of rows +inf.
+//
+// Options:
+//   --suffix S      kernel object name suffix (tests)
+//   --project NAME  project name shown to Maya when it lists the editors
+//   --delay-ms N    extra render time per request
+//   --busy N        on the first request, report "shader compile" and stall N s
+//                   (the heartbeat keeps moving)
+//   --busy-after K  stall at deterministic request K + 1 instead of the first
+//                   request
+//   --stall-after K after K deterministic requests, stop the heartbeat and
+//                   stop answering (UE hung); the process stays alive
+//                   (interactive requests do not count, so the draws before a
+//                   playblast leave the count alone)
+//   --time-color    fill the color image with tools::timeColor(Time.frame)
+//   --quiet         no per-request log
+//   --print-view    print the view record whenever the camera or size changes
+//   --forget-topology-after N
+//                   after the Nth request, forget every mesh topology once, so
+//                   the next MeshFrame of each mesh asks for it again (tests)
+//   --picked-path P answer Command(OpenMaterialPicker) with MaterialPicked(slot, P)
+//   --ue-camera M   answer Command(PullUeCamera) with UeCamera; M is 17
+//                   comma-separated numbers: the camera world matrix (Maya
+//                   convention, row by row) and the horizontal FOV in degrees
+//   --expect-lights SPEC
+//                   the lights (fake-maya's --lights format) a full sync must
+//                   carry, and every later Light must match; a difference is
+//                   answered with an error Log event
+//
+// Every Light is checked and printed (unless --quiet). Every MaterialSlot is answered with a MaterialInfo event that echoes its
+// path and parameters as the material's parameters. A path under /Missing/
+// stands for a material that does not exist: MaterialInfo says NotFound and
+// a NodeError names the slot.
+//
+// Mesh records are checked as the UE plugin checks them. A MeshFrame whose
+// topology hash is unknown is answered with a TopologyRequest event; a record
+// that fails the checks is answered with an error Log event. Events are posted
+// for requests without a view too (a small response region is made for them).
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <chrono>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "LuvToolsCommon.h"
+#include "LuvToolsSpecs.h"
+
+using namespace luv;
+using namespace luv::protocol;
+using Clock = std::chrono::steady_clock;
+
+namespace {
+
+// A MaterialSlot as received, kept until its MaterialInfo is posted.
+struct SlotEcho {
+    u64 slotId = 0;
+    std::string path;
+    std::vector<std::string> strings;  // owns the parameters' names and texts
+    std::vector<Param> params;
+};
+
+SlotEcho copySlot(const RecordReader& rd, const RecordView& rv, const MaterialSlotRecord& rec) {
+    SlotEcho e;
+    e.slotId = rec.slotId;
+    std::string_view path;
+    rd.string(rec.materialPath, path);
+    e.path = path;
+    std::vector<Param> raw;
+    readParams(rd, rv, rec.params, [&](const Param& p) { raw.push_back(p); });
+    e.strings.reserve(raw.size() * 2);  // no reallocation: params point into it
+    for (Param p : raw) {
+        e.strings.emplace_back(p.name);
+        p.name = e.strings.back();
+        e.strings.emplace_back(p.text);
+        p.text = e.strings.back();
+        e.params.push_back(p);
+    }
+    return e;
+}
+
+bool isMissing(const std::string& path) { return path.rfind("/Missing/", 0) == 0; }
+
+struct MeshEntry {
+    u64 topologyHash = 0;
+    u32 vertexCount = 0;
+    u32 indexCount = 0;
+};
+
+// Applies the node and mesh records of one request. Returns the ids whose
+// topology UE needs and the problems found.
+void applyMeshRecords(RecordReader rd, bool fullSync, std::unordered_map<u64, MeshEntry>& meshes,
+                      std::vector<u64>& wanted, std::vector<std::string>& problems, bool quiet) {
+    if (fullSync) meshes.clear();
+    RecordView rv;
+    while (rd.next(rv)) {
+        if (const auto* n = rv.as<NodeUpsertRecord>()) {
+            if (n->kind == u32(NodeKind::Mesh)) meshes.try_emplace(n->id);
+        } else if (const auto* r = rv.as<NodeRemoveRecord>()) {
+            meshes.erase(r->id);
+        } else if (const auto* t = rv.as<MeshTopologyRecord>()) {
+            if (!validMeshTopology(rd, rv)) {
+                problems.push_back("bad MeshTopology for id " + std::to_string(t->id));
+                continue;
+            }
+            meshes[t->id] = {t->topologyHash, t->vertexCount, t->indexCount};
+            if (!quiet) printf("  topology id %llu  %u vertices  %u indices\n", (unsigned long long)t->id, t->vertexCount, t->indexCount);
+        } else if (const auto* f = rv.as<MeshFrameRecord>()) {
+            auto it = meshes.find(f->id);
+            if (it == meshes.end() || it->second.topologyHash != f->topologyHash ||
+                it->second.vertexCount != f->vertexCount) {
+                wanted.push_back(f->id);
+                if (!quiet) printf("  frame id %llu dropped: topology unknown\n", (unsigned long long)f->id);
+                continue;
+            }
+            if (!validMeshFrame(rd, rv, it->second.indexCount))
+                problems.push_back("bad MeshFrame for id " + std::to_string(f->id));
+        }
+    }
+    if (rd.error()) problems.push_back("malformed record list");
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    tools::Args args(argc, argv);
+    std::wstring suffix = args.str(L"--suffix");
+    long long delayMs = args.num(L"--delay-ms", 0);
+    long long busySeconds = args.num(L"--busy", 0);
+    long long forgetAfter = args.num(L"--forget-topology-after", 0);
+    long long busyAfter = args.num(L"--busy-after", 0);
+    long long stallAfter = args.num(L"--stall-after", 0);
+    const std::string pickedPath = tools::narrow(args.str(L"--picked-path"));
+    std::vector<double> ueCamera;
+    {
+        std::string text = tools::narrow(args.str(L"--ue-camera"));
+        for (size_t pos = 0; !text.empty() && pos <= text.size();) {
+            size_t comma = text.find(',', pos);
+            if (comma == std::string::npos) comma = text.size();
+            ueCamera.push_back(std::atof(text.substr(pos, comma - pos).c_str()));
+            pos = comma + 1;
+        }
+        if (!ueCamera.empty() && ueCamera.size() != 17) {
+            fprintf(stderr, "fake-ue: --ue-camera needs 17 numbers\n");
+            return 2;
+        }
+    }
+    const std::wstring expectLightsText = args.str(L"--expect-lights");
+    const std::vector<tools::LightSpec> expectLights = tools::parseLights(tools::narrow(expectLightsText));
+    long long requestCount = 0;
+    long long deterministicCount = 0;  // counted for --busy-after and --stall-after
+    bool quiet = false, printView = false, timeColor = false;
+    for (auto& a : args.items) {
+        quiet |= a == L"--quiet";
+        printView |= a == L"--print-view";
+        timeColor |= a == L"--time-color";
+    }
+    std::atomic<bool> stalled{false};
+    ViewRecord lastView{};
+    std::unordered_map<u64, MeshEntry> meshes;
+
+    ipc::ServerSession server;
+    const std::string project = tools::narrow(args.str(L"--project"));
+    if (!server.start(suffix, project.empty() ? "FakeUe" : project, "C:/fake-ue/" + project + ".uproject")) {
+        fprintf(stderr, "fake-ue: could not create the session objects\n");
+        return 1;
+    }
+    printf("fake-ue: waiting for Maya (pid %u)\n", ipc::currentPid());
+    fflush(stdout);
+
+    std::atomic<bool> running{true};
+    std::thread heartbeat([&] {
+        while (running) {
+            if (!stalled) server.heartbeat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    });
+
+    std::vector<std::byte> request;
+    bool wasConnected = false;
+    while (running) {
+        ipc::WaitResult r = server.waitForRequest(200);
+        if (r == ipc::WaitResult::PeerDied) {
+            printf("fake-ue: Maya disconnected\n");
+            fflush(stdout);
+            wasConnected = false;
+            continue;
+        }
+        if (r != ipc::WaitResult::Signaled) continue;
+        if (stalled) continue;  // hung: requests are no longer taken
+        auto start = Clock::now();
+        if (!server.takeRequest(request)) {
+            fprintf(stderr, "fake-ue: malformed request skipped\n");
+            continue;
+        }
+        if (!wasConnected) {
+            printf("fake-ue: Maya connected (pid %u)\n", server.clientPid());
+            wasConnected = true;
+        }
+
+        const RequestHeader* h = nullptr;
+        bool valid = false;
+        RecordReader rd = readRequest(request.data(), u32(request.size()), h, valid);
+        if (!valid) continue;
+        const bool deterministic = (h->flags & kRequestDeterministic) != 0;
+        if (deterministic && stallAfter > 0 && deterministicCount >= stallAfter) {
+            printf("fake-ue: stalled after %lld deterministic requests\n", deterministicCount);
+            fflush(stdout);
+            stalled = true;
+            continue;
+        }
+        if (deterministic) ++deterministicCount;
+        u32 width = 0, height = 0;
+        double mayaFrame = 0.0;
+        std::vector<SlotEcho> slots;
+        std::vector<u64> picks;
+        int cameraPulls = 0;
+        std::vector<std::string> recordProblems;
+        std::vector<tools::LightSpec> lights;
+        RecordView rv;
+        while (rd.next(rv)) {
+            if (const auto* t = rv.as<TimeRecord>()) mayaFrame = t->frame;
+            if (rv.type == RecordType::Light) {
+                if (!validLight(rd, rv)) {
+                    recordProblems.push_back("bad Light record");
+                } else {
+                    lights.push_back(tools::lightFromRecord(rd, rv));
+                    if (!quiet) printf("  %s\n", tools::describeLight(lights.back()).c_str());
+                }
+            }
+            if (const auto* m = rv.as<MaterialSlotRecord>()) {
+                if (!validMaterialSlot(rd, rv)) {
+                    recordProblems.push_back("bad MaterialSlot for slot " + std::to_string(m->slotId));
+                } else {
+                    slots.push_back(copySlot(rd, rv, *m));
+                    if (!quiet) {
+                        printf("  slot %llu  path '%s'  %zu params\n", (unsigned long long)m->slotId,
+                               slots.back().path.c_str(), slots.back().params.size());
+                        for (const Param& p : slots.back().params)
+                            printf("    %.*s kind %u  %g %g %g %g  '%.*s'\n", int(p.name.size()), p.name.data(),
+                                   u32(p.kind), p.value[0], p.value[1], p.value[2], p.value[3], int(p.text.size()),
+                                   p.text.data());
+                    }
+                }
+            }
+            if (const auto* c = rv.as<CommandRecord>()) {
+                if (c->command == u32(CommandKind::OpenMaterialPicker)) picks.push_back(c->targetId);
+                if (c->command == u32(CommandKind::PullUeCamera)) ++cameraPulls;
+            }
+            if (const auto* v = rv.as<ViewRecord>()) {
+                width = v->width;
+                height = v->height;
+                if (printView && std::memcmp(v, &lastView, sizeof lastView) != 0) {
+                    lastView = *v;
+                    printf("view seq %llu  %ux%u  near %g  far %g  ortho %u  up %u\n", (unsigned long long)h->seq,
+                           v->width, v->height, v->nearClip, v->farClip, v->ortho, v->upAxis);
+                    for (int i = 0; i < 4; ++i)
+                        printf("  world [%10.4f %10.4f %10.4f %10.4f]   proj [%10.5f %10.5f %10.5f %10.5f]\n",
+                               v->cameraWorld.m[i][0], v->cameraWorld.m[i][1], v->cameraWorld.m[i][2],
+                               v->cameraWorld.m[i][3], v->projection.m[i][0], v->projection.m[i][1],
+                               v->projection.m[i][2], v->projection.m[i][3]);
+                    fflush(stdout);
+                }
+            }
+        }
+        std::vector<u64> wanted;
+        std::vector<std::string> problems;
+        applyMeshRecords(readRequest(request.data(), u32(request.size()), h, valid), (h->flags & kRequestFullSync) != 0,
+                         meshes, wanted, problems, quiet);
+        problems.insert(problems.end(), recordProblems.begin(), recordProblems.end());
+        if (!expectLightsText.empty()) {
+            auto expected = [&](const tools::LightSpec& l) {
+                for (const tools::LightSpec& e : expectLights)
+                    if (e.id == l.id) return e == l;
+                return false;
+            };
+            for (const tools::LightSpec& l : lights)
+                if (!expected(l)) problems.push_back("unexpected " + tools::describeLight(l));
+            if ((h->flags & kRequestFullSync) != 0 && lights.size() != expectLights.size())
+                problems.push_back("full sync with " + std::to_string(lights.size()) + " lights, expected " +
+                                   std::to_string(expectLights.size()));
+        }
+        for (const std::string& p : problems) fprintf(stderr, "fake-ue: %s\n", p.c_str());
+        ++requestCount;
+        if (requestCount == forgetAfter) {
+            for (auto& [id, entry] : meshes) entry.topologyHash = 0;
+            if (!quiet) printf("  forgot every topology\n");
+        }
+        const bool anyEvents =
+            !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) ||
+                               (cameraPulls > 0 && !ueCamera.empty());
+        auto postEvents = [&] {
+            if (!anyEvents) return;
+            server.postEvents([&](RecordWriter& w) {
+                for (const SlotEcho& slot : slots) {
+                    const bool missing = isMissing(slot.path);
+                    auto* e = w.begin<MaterialInfoEvent>();
+                    if (e) {
+                        e->slotId = slot.slotId;
+                        e->result = u32(missing ? MaterialLoad::NotFound : MaterialLoad::Ok);
+                        e->materialPath = w.appendString(slot.path);
+                        if (!missing) e->params = appendParams(w, slot.params);
+                    }
+                    w.end(e);
+                    if (!missing) continue;
+                    auto* err = w.begin<NodeErrorEvent>();
+                    if (err) {
+                        err->id = slot.slotId;
+                        err->code = 1;
+                        err->message = w.appendString("material not found: " + slot.path);
+                    }
+                    w.end(err);
+                }
+                if (!pickedPath.empty())
+                    for (u64 slot : picks) {
+                        auto* e = w.begin<MaterialPickedEvent>();
+                        if (e) {
+                            e->slotId = slot;
+                            e->materialPath = w.appendString(pickedPath);
+                        }
+                        w.end(e);
+                    }
+                if (!ueCamera.empty())
+                    for (int i = 0; i < cameraPulls; ++i) {
+                        auto* e = w.begin<UeCameraEvent>();
+                        if (e) {
+                            for (int k = 0; k < 16; ++k) e->cameraWorld.m[k / 4][k % 4] = ueCamera[k];
+                            e->horizontalFovRadians = ueCamera[16] * 3.14159265358979323846 / 180.0;
+                        }
+                        w.end(e);
+                    }
+                for (u64 id : wanted) {
+                    auto* e = w.begin<TopologyRequestEvent>();
+                    if (e) e->id = id;
+                    w.end(e);
+                }
+                for (const std::string& p : problems) {
+                    auto* e = w.begin<LogEvent>();
+                    if (e) {
+                        e->level = u32(LogLevel::Error);
+                        e->message = w.appendString(p);
+                    }
+                    w.end(e);
+                }
+            });
+        };
+        if (width == 0 || height == 0) {  // nothing to render without a view
+            if (anyEvents && (server.responseHeader() || server.ensureResponse(64, 64)))
+                postEvents();
+            fflush(stdout);
+            continue;
+        }
+
+        if (busySeconds > 0 && (busyAfter == 0 || deterministicCount > busyAfter)) {
+            server.setBusy(BusyReason::ShaderCompile);
+            std::this_thread::sleep_for(std::chrono::seconds(busySeconds));
+            server.setBusy(BusyReason::None);
+            busySeconds = 0;
+        }
+        if (delayMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+
+        if (!server.ensureResponse(width, height)) {
+            fprintf(stderr, "fake-ue: could not create the response region\n");
+            continue;
+        }
+        postEvents();
+        ipc::SlotView slot = server.writeSlot();
+        tools::drawFakeFrame(slot);
+        if (timeColor) tools::fillColor(slot, tools::timeColor(mayaFrame));
+        tools::stampSlot(slot, h->seq);
+        server.publish(h->seq);
+
+        if (!quiet) {
+            double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            printf("seq %llu  %ux%u  flags 0x%x  %.1f ms\n", (unsigned long long)h->seq, width, height, h->flags, ms);
+            fflush(stdout);
+        }
+    }
+    running = false;
+    heartbeat.join();
+    return 0;
+}

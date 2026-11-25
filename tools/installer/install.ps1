@@ -1,0 +1,255 @@
+# Live Unreal Viewport installer: installs the UE plugin and the Maya module
+# together, from payload.zip next to this script (built by
+# tools/make-installer.ps1), or removes both with -Uninstall.
+#
+#   UE plugin   -> <UE 5.4>\Engine\Plugins\Marketplace\LiveUnrealViewport, enabled in every project
+#   Maya module -> <Documents>\maya\modules\LiveUnrealViewport(.mod), loaded when Maya starts
+#   guide, notices, this script (for removal) -> <Program Files>\Live Unreal Viewport
+#
+# Options (all optional; the defaults find the installed programs):
+#   -EngineDir D    UE 5.4 folder (the one that holds Engine\)
+#   -MayaAppDir D   Maya's user folder (default: MAYA_APP_DIR, else Documents\maya)
+#   -InstallDir D   where the guide and the removal script go
+#   -Quiet          no dialogs; errors end the script with exit code 1
+#   -NoRegister     no entry in Windows' installed apps list
+#   -Uninstall      removes what an earlier install wrote (paths from its manifest)
+param(
+  [string]$EngineDir = '',
+  [string]$MayaAppDir = '',
+  [string]$InstallDir = '',
+  [switch]$Quiet,
+  [switch]$NoRegister,
+  [switch]$Uninstall
+)
+$ErrorActionPreference = 'Stop'
+
+# The installer's stub is 32-bit; Program Files, the registry and the
+# process list are only right in a 64-bit PowerShell.
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+  $ps64 = Join-Path $env:WINDIR 'SysNative\WindowsPowerShell\v1.0\powershell.exe'
+  $forward = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
+  foreach ($k in $PSBoundParameters.Keys) {
+    $v = $PSBoundParameters[$k]
+    if ($v -is [switch]) { if ($v) { $forward += "-$k" } } else { $forward += @("-$k", "`"$v`"") }
+  }
+  $p = Start-Process $ps64 -ArgumentList $forward -Wait -PassThru -WindowStyle Hidden
+  exit $p.ExitCode
+}
+
+$ProductName = 'Live Unreal Viewport'
+$UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LiveUnrealViewport'
+$MayaVersion = '2026'
+$UeVersion = '5.4'
+$AutoLoadLine = 'evalDeferred("autoLoadPlugin(\"\", \"liveUnrealViewport\", \"liveUnrealViewport\")");'
+
+Add-Type -AssemblyName System.Windows.Forms
+
+function Show-Message([string]$text, [string]$icon = 'Information', [string]$buttons = 'OK') {
+  if ($Quiet) { return 'OK' }
+  [System.Windows.Forms.MessageBox]::Show($text, $ProductName, $buttons, $icon).ToString()
+}
+
+function Stop-WithError([string]$text) {
+  Write-Host "ERROR: $text" -ForegroundColor Red
+  Show-Message $text 'Error' | Out-Null
+  exit 1
+}
+
+function Test-Admin {
+  ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-Writable([string]$dir) {
+  try {
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $probe = Join-Path $dir ".luv-write-test-$PID"
+    Set-Content $probe 'x'
+    Remove-Item $probe
+    return $true
+  } catch { return $false }
+}
+
+# HKLM through the 64-bit view, also from a 32-bit host.
+function Get-Hklm64 { [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64') }
+
+function Find-Engine {
+  $key = (Get-Hklm64).OpenSubKey("SOFTWARE\EpicGames\Unreal Engine\$UeVersion")
+  if ($key) {
+    $dir = $key.GetValue('InstalledDirectory')
+    if ($dir -and (Test-Path (Join-Path $dir 'Engine\Binaries\Win64\UnrealEditor.exe'))) { return $dir }
+  }
+  $launcher = Join-Path $env:ProgramData 'Epic\UnrealEngineLauncher\LauncherInstalled.dat'
+  if (Test-Path $launcher) {
+    $list = (Get-Content $launcher -Raw | ConvertFrom-Json).InstallationList
+    foreach ($item in $list) {
+      if ($item.AppName -eq "UE_$UeVersion" -and (Test-Path (Join-Path $item.InstallLocation 'Engine\Binaries\Win64\UnrealEditor.exe'))) {
+        return $item.InstallLocation
+      }
+    }
+  }
+  $default = Join-Path $env:ProgramFiles "Epic Games\UE_$UeVersion"
+  if (Test-Path (Join-Path $default 'Engine\Binaries\Win64\UnrealEditor.exe')) { return $default }
+  if ($Quiet) { return '' }
+  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dialog.Description = "Unreal Engine $UeVersion was not found. Choose its folder (the one that holds Engine)."
+  if ($dialog.ShowDialog() -eq 'OK' -and (Test-Path (Join-Path $dialog.SelectedPath 'Engine\Binaries\Win64\UnrealEditor.exe'))) {
+    return $dialog.SelectedPath
+  }
+  return ''
+}
+
+function Get-DefaultMayaAppDir {
+  if ($env:MAYA_APP_DIR) { return $env:MAYA_APP_DIR }
+  Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'maya'
+}
+
+# Maya rewrites its plug-in preferences when it quits and holds the plug-in
+# file open; a running editor holds the UE plugin's files.
+function Wait-ProgramsClosed([string]$engine) {
+  while ($true) {
+    $running = @()
+    if (Get-Process maya -ErrorAction SilentlyContinue) { $running += 'Maya' }
+    $editors = Get-Process UnrealEditor, UnrealEditor-Cmd -ErrorAction SilentlyContinue |
+      Where-Object { $engine -and $_.Path -and $_.Path.StartsWith($engine, [StringComparison]::OrdinalIgnoreCase) }
+    if ($editors) { $running += "Unreal Editor $UeVersion" }
+    if (-not $running) { return }
+    $text = "Please close $($running -join ' and ') before continuing."
+    if ($Quiet) { Stop-WithError $text }
+    if ((Show-Message $text 'Warning' 'RetryCancel') -ne 'Retry') { exit 1 }
+  }
+}
+
+function Set-AutoLoad([string]$mayaApp, [bool]$on) {
+  $prefs = Join-Path $mayaApp "$MayaVersion\prefs\pluginPrefs.mel"
+  $lines = if (Test-Path $prefs) { @(Get-Content $prefs) } else { @("//Maya Preference $MayaVersion", '//', '//') }
+  $lines = @($lines | Where-Object { $_ -notmatch 'autoLoadPlugin\(\\"\\", \\"liveUnrealViewport\\"' })
+  if ($on) { $lines += $AutoLoadLine }
+  New-Item -ItemType Directory -Force (Split-Path $prefs) | Out-Null
+  Set-Content -Path $prefs -Value $lines -Encoding ascii
+}
+
+function Remove-Files([object]$manifest) {
+  foreach ($path in @($manifest.uePlugin, $manifest.mayaModuleDir, $manifest.mayaModFile)) {
+    if ($path -and (Test-Path $path)) { Remove-Item -Recurse -Force $path }
+  }
+  if ($manifest.mayaAppDir) { Set-AutoLoad $manifest.mayaAppDir $false }
+}
+
+# Elevation for the engine folder and the installed apps list. The Maya
+# folder of the user who started the installer goes along explicitly.
+function Request-Elevation([string[]]$extra) {
+  $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") + $extra
+  $p = Start-Process powershell.exe -Verb RunAs -ArgumentList $argList -Wait -PassThru
+  exit $p.ExitCode
+}
+
+if (-not $InstallDir) { $InstallDir = Join-Path $env:ProgramFiles $ProductName }
+$manifestPath = Join-Path $InstallDir 'install.json'
+
+# ---------------------------------------------------------------- uninstall
+if ($Uninstall) {
+  if (-not (Test-Path $manifestPath)) { Stop-WithError "$ProductName is not installed (no $manifestPath)." }
+  $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+  if (-not (Test-Writable (Split-Path $manifest.uePlugin)) -and -not (Test-Admin)) {
+    Request-Elevation (@('-Uninstall', '-InstallDir', "`"$InstallDir`"") + $(if ($Quiet) { '-Quiet' }))
+  }
+  if (-not $Quiet -and (Show-Message "Remove $ProductName (Maya module and UE plugin)?" 'Question' 'YesNo') -ne 'Yes') { exit 1 }
+  Wait-ProgramsClosed $manifest.engineDir
+  Remove-Files $manifest
+  if ($manifest.registered) { (Get-Hklm64).DeleteSubKeyTree($UninstallKey, $false) }
+  # The running script lives in the install folder: remove the rest now, the folder after exit.
+  Get-ChildItem $InstallDir | Where-Object { $_.FullName -ne $PSCommandPath } | Remove-Item -Recurse -Force
+  Start-Process cmd.exe -ArgumentList "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q `"$InstallDir`"" -WindowStyle Hidden
+  Write-Host "$ProductName removed."
+  Show-Message "$ProductName was removed." | Out-Null
+  exit 0
+}
+
+# ---------------------------------------------------------------- install
+$payload = Join-Path $PSScriptRoot 'payload.zip'
+if (-not (Test-Path $payload)) { Stop-WithError "payload.zip not found next to the installer script." }
+if (-not $MayaAppDir) { $MayaAppDir = Get-DefaultMayaAppDir }
+if (-not $EngineDir) { $EngineDir = Find-Engine }
+if (-not $EngineDir) { Stop-WithError "Unreal Engine $UeVersion was not found. Install it from the Epic Games Launcher, then run the installer again." }
+$EngineDir = (Resolve-Path $EngineDir).Path
+
+$marketplace = Join-Path $EngineDir 'Engine\Plugins\Marketplace'
+if (-not ((Test-Writable $marketplace) -and (Test-Writable $InstallDir))) {
+  if (Test-Admin) { Stop-WithError "Cannot write to $marketplace or $InstallDir." }
+  Request-Elevation (@('-EngineDir', "`"$EngineDir`"", '-MayaAppDir', "`"$MayaAppDir`"", '-InstallDir', "`"$InstallDir`"") +
+    $(if ($Quiet) { '-Quiet' }) + $(if ($NoRegister) { '-NoRegister' }))
+}
+
+$mayaFound = Test-Path (Join-Path $env:ProgramFiles "Autodesk\Maya$MayaVersion\bin\maya.exe")
+$intro = "This installs $ProductName for Maya $MayaVersion and Unreal Engine $UeVersion`n`n" +
+  "UE plugin:  $marketplace\LiveUnrealViewport`nMaya module:  $MayaAppDir\modules`n`n" +
+  "Maya and Unreal Editor must be closed." + $(if (-not $mayaFound) { "`n`nNote: Maya $MayaVersion was not found in its default folder; the module is installed anyway." })
+if ((Show-Message $intro 'Information' 'OKCancel') -notin @('OK')) { exit 1 }
+Wait-ProgramsClosed $EngineDir
+
+$work = Join-Path $env:TEMP "luv-install-$PID"
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+# .NET directly: Expand-Archive can resolve to another PowerShell's module.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($payload, $work)
+
+# An earlier install, wherever it went, is removed first.
+if (Test-Path $manifestPath) {
+  Write-Host 'Removing the earlier version...'
+  Remove-Files (Get-Content $manifestPath -Raw | ConvertFrom-Json)
+}
+
+$uePlugin = Join-Path $marketplace 'LiveUnrealViewport'
+$modules = Join-Path $MayaAppDir 'modules'
+$mayaModuleDir = Join-Path $modules 'LiveUnrealViewport'
+$mayaModFile = Join-Path $modules 'LiveUnrealViewport.mod'
+foreach ($old in @($uePlugin, $mayaModuleDir, $mayaModFile)) {
+  if (Test-Path $old) { Remove-Item -Recurse -Force $old }
+}
+
+Write-Host "Installing the UE plugin to $uePlugin"
+Copy-Item -Recurse (Join-Path $work 'ue\LiveUnrealViewport') $uePlugin
+Write-Host "Installing the Maya module to $modules"
+New-Item -ItemType Directory -Force $modules | Out-Null
+Copy-Item -Recurse (Join-Path $work 'maya\LiveUnrealViewport') $mayaModuleDir
+Copy-Item (Join-Path $work 'maya\LiveUnrealViewport.mod') $mayaModFile
+Set-AutoLoad $MayaAppDir $true
+
+New-Item -ItemType Directory -Force $InstallDir | Out-Null
+foreach ($f in @('user-guide.md', 'THIRD_PARTY_NOTICES.txt')) { Copy-Item (Join-Path $work $f) $InstallDir -Force }
+if ($PSCommandPath -ne (Join-Path $InstallDir 'uninstall.ps1')) { Copy-Item $PSCommandPath (Join-Path $InstallDir 'uninstall.ps1') -Force }
+$version = (Get-Content (Join-Path $uePlugin 'LiveUnrealViewport.uplugin') -Raw | ConvertFrom-Json).VersionName
+$manifest = [ordered]@{
+  version = $version; engineDir = $EngineDir; uePlugin = $uePlugin
+  mayaAppDir = $MayaAppDir; mayaModuleDir = $mayaModuleDir; mayaModFile = $mayaModFile
+  registered = (-not $NoRegister); installed = (Get-Date).ToString('s')
+}
+$manifest | ConvertTo-Json | Set-Content $manifestPath -Encoding utf8
+
+if (-not $NoRegister) {
+  $key = (Get-Hklm64).CreateSubKey($UninstallKey)
+  $key.SetValue('DisplayName', $ProductName)
+  $key.SetValue('DisplayVersion', [string]$version)
+  $key.SetValue('InstallLocation', $InstallDir)
+  $key.SetValue('UninstallString', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\uninstall.ps1`" -Uninstall -InstallDir `"$InstallDir`"")
+  $key.SetValue('NoModify', 1, 'DWord')
+  $key.SetValue('NoRepair', 1, 'DWord')
+  $key.Close()
+}
+Remove-Item -Recurse -Force $work
+
+# A project's own copy of the plugin wins over the installed one, and an
+# older copy cannot talk to the new Maya module.
+$projects = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Unreal Projects'
+$copies = @(Get-ChildItem $projects -Directory -ErrorAction SilentlyContinue |
+  ForEach-Object { Join-Path $_.FullName 'Plugins\LiveUnrealViewport' } | Where-Object { Test-Path $_ })
+$done = "$ProductName $version is installed.`n`nStart Unreal Editor $UeVersion with your project and Maya $MayaVersion, " +
+  "then use the Live Unreal menu in Maya: Connect to UE, Show UE in This Panel.`n`nUser guide: $InstallDir\user-guide.md"
+if ($copies) {
+  $done += "`n`nThese projects carry their own copy of the plugin, which is used instead of the installed one. " +
+    "Delete it there to use the installed version:`n" + ($copies -join "`n")
+}
+Write-Host $done
+Show-Message $done | Out-Null
+exit 0

@@ -1,0 +1,155 @@
+# Live Unreal Viewport for Maya – User Guide
+
+Live Unreal Viewport shows an Unreal Engine render inside a Maya viewport. Maya sends its evaluated scene (deformed meshes, transforms, lights, camera, time) to the UE editor every frame; UE renders it in a level and its color and depth appear in the Maya panel, with Maya's own objects drawn on top where they are in front. A playblast waits for UE's image of every frame, so the movie is frame-accurate.
+
+Requirements: Windows 10/11 (64-bit), Maya 2026, Unreal Engine 5.4, both on the same computer. Maya's Viewport 2.0 can run on DirectX 11 (fastest: the image is shared on the GPU) or OpenGL Core (the image is copied through memory).
+
+## 1. Install
+
+**With the installer (recommended).** Close Maya and Unreal Editor and run `LiveUnrealViewport-Setup.exe`. It installs both parts at once and asks for administrator rights for the engine folder:
+
+- the UE plugin into the engine, `<UE 5.4>/Engine/Plugins/Marketplace/LiveUnrealViewport`, enabled in every project (in *Edit > Plugins* it is listed as *Live Unreal Viewport*);
+- the Maya module into `Documents/maya/modules` (`LiveUnrealViewport.mod` and the `LiveUnrealViewport/` folder), set to load when Maya starts;
+- this guide and the third-party notices into `C:/Program Files/Live Unreal Viewport`.
+
+UE 5.4 is found through the Epic Games Launcher; when it is not found, the installer asks for its folder. Running the installer again replaces the installed version. To remove both parts, use *Settings > Apps > Installed apps > Live Unreal Viewport > Uninstall*. A project that has its own copy of the plugin in its `Plugins/` folder uses that copy instead of the installed one; the installer lists such projects under `Documents/Unreal Projects`. The Maya and UE parts must come from the same installer: parts of different versions do not find each other.
+
+Start Maya: the **Live Unreal** menu appears in the main menu bar. The UE plugin only waits for Maya and changes nothing until Maya connects.
+
+**By hand.** The package folder has two parts:
+
+- `maya/` – a Maya module: `LiveUnrealViewport.mod` and the `LiveUnrealViewport/` folder (plug-in, shaders, scripts).
+- `ue/LiveUnrealViewport/` – the UE plugin, built for UE 5.4 / Win64.
+
+*Maya:* add the `maya` folder to `MAYA_MODULE_PATH` (for example in `Documents/maya/2026/Maya.env`: `MAYA_MODULE_PATH=C:/path/to/package/maya`), or copy `LiveUnrealViewport.mod` and `LiveUnrealViewport/` into `Documents/maya/modules`. Start Maya, open *Windows > Settings/Preferences > Plug-in Manager* and load `liveUnrealViewport.mll` (tick *Auto load* to keep it).
+
+*UE:* copy `ue/LiveUnrealViewport` into your project's `Plugins/` folder (create it if needed) and open the project. The plugin is enabled with the project.
+
+## 2. First connection
+
+1. Open your UE project and the level you want to see (or let Maya choose it, see §6).
+2. In Maya: *Live Unreal > Live Panel...*.
+3. In the panel, choose the **Unreal Editor** (project name and process id; *Refresh* lists editors started after the panel opened) and the **Maya viewport** (by camera and panel name, the one with focus first).
+4. Press **Start Live**.
+
+The viewport now shows UE's render from Maya's camera. **Stop Live** puts every viewport that shows UE back to Viewport 2.0 and disconnects. While live, the editor and viewport choices are locked; the badge at the top reads LIVE, CONNECTED or OFFLINE, and the line under the button tells the connected project and UE's frame rate while UE renders.
+
+Below the button the panel has three folding sections, all scene settings of §9 (the first change makes the scene's `luvSettings` node, starting from the values in use until then):
+
+- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns everything back on. The options apply to playblasts too.
+- **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
+- **Scene:** Maya lights on or off, light intensity scale, the UE level with *Open*.
+
+The *Live Unreal* menu holds the *Live Panel* and the tools the panel does not cover (§5, §6, §8). The same steps from a script: `liveUnrealViewport -connect`, then set a panel's renderer: `modelEditor -e -rendererOverrideName liveUnrealViewportOverride <panel>`.
+
+A line at the top of the viewport tells the connection state and timings. Polygon meshes are drawn by UE (with UE materials and lighting); curves, locators, manipulators and other Maya-only items are drawn by Maya over the UE image, hidden where UE geometry is in front.
+
+Disconnecting (*Stop Live*, or `liveUnrealViewport -disconnect`) leaves UE running and restores its editor settings. `liveUnrealViewport -status` returns the connection state; add `-verbose` for the scene settings and timing counters, and the editor (`editor=<process id> project=<name>`).
+
+**Several UE editors.** Each running UE editor with the plugin can serve one Maya, so two Maya sessions can work with two editors side by side. The Live Panel lists them all (project name and process id); choose one before *Start Live*. From a script, `liveUnrealViewport -listEditors` returns one entry per editor: process id, project name, project file and the process id of the Maya connected to it (0 = free), separated by tabs. `liveUnrealViewport -connect -editor MyGame` connects to the editor with that project (a process id or a .uproject path works too); without `-editor` and with several free editors, `-connect` does not guess and warns with the list. Connecting to another editor while connected switches to it (the current connection stays when the other editor is in use). The UE editor shows its process id in the Live Unreal Viewport status tab and in its log ("Session ready ... process id N").
+
+While connected, the UE editor keeps running at full speed in the background (its background throttling is turned off and put back on disconnect).
+
+## 3. The viewport
+
+- **What is sent:** visible polygon meshes (their deformed shape every frame), transforms, lights, Engine Actors and the camera. Hidden and intermediate shapes are not sent.
+- **Maya-only meshes:** select meshes and use *Maya Only On for Selection* (sets `luvMayaOnly` on the shape) for guides and proxies that Maya should draw and UE should not; *Maya Only Off for Selection* sends them again.
+- **Selection:** a selected mesh shows Maya's wireframe over the UE image.
+- **After a move:** while the camera or the scene moves, UE's motion blur and temporal anti-aliasing smear the image as in UE's own viewport. When it stops, Maya asks UE once more for the still view with `renderWarmup` extra passes (§4), so the image settles sharp within a fraction of a second. A still viewport then asks UE for nothing new; a redraw at least a second later fetches what changed on the UE side only (its sky, particles, edits in the editor).
+- **Brightness:** the UE image is encoded for the display as UE's own viewport is, and its auto exposure adapts with the time that passes while you work, so the still view matches the editor viewport from the same camera. Effects and exposure can be changed in the Live Panel (§2).
+- **Speed:** in interactive play the UE image trails Maya by about one UE frame (25–28 ms with a 50k-triangle character on DirectX 11). With very heavy meshes (500k triangles) played at 24 fps, UE follows Maya frame for frame on DirectX 11 (on OpenGL Core see §12); at higher free-running speeds UE shows fewer distinct frames than Maya draws.
+
+## 4. Playblasts
+
+Playblast as usual from a panel that shows UE. Every playblast frame is sent to UE as a fixed time step and Maya waits for UE's image of exactly that frame, so the movie matches the scene frame for frame.
+
+- **Warm-up:** temporal effects (anti-aliasing, Lumen) need several passes to settle. UE renders each playblast frame `renderWarmup` extra times (default 16) and holds the first frame for `engineWarmup` engine ticks (default 0). Both are on the scene settings node (§9), or set with `liveUnrealViewport -renderWarmup N` / `-engineWarmup M`.
+- **If UE stops answering** (2 s without progress), the playblast goes on with the last UE image and a warning; it picks up again when UE answers.
+- **Sequencer:** with `luv.SequencerSync 1` in UE, an open level sequence follows Maya's time (`luv.SequencerSyncOffset` adds seconds).
+
+## 5. Materials
+
+Each Maya shading group can point at a UE material asset, with parameter values set in Maya.
+
+- *Live Unreal > Material Window* lists the scene's shading groups. For a group, *Pick in UE* opens UE's asset picker (UE comes to the front) and the chosen material is written to the group; *Assign to selection* makes a new shading group (with a lambert) for a UE material and assigns it to the selected objects or faces; *Clear* puts the group back on the default material and drops its parameter values. Each parameter row has a *Reset* button that drops the Maya value, so the material's own default applies. The window shows the material's parameters as UE reports them and lets you set values.
+- The values live on the shading group (`luvUeMaterial`: the material path, e.g. `/Game/Materials/M_Car.M_Car`; `luvUeParams`: name, kind – scalar, vector, texture or static switch – and value). They are keyable, so parameters can be animated.
+- A group without a UE material uses the plugin's default material with Maya's base color.
+- Commands behind the window: `liveUnrealViewport -materialAttrs <group>` adds the two attributes to a group, `-pickMaterial <group>` opens UE's picker, `-materialInfo <group>` returns UE's answer (result, path and parameters as text), `-materialCallback <python>` names a function called when UE's material answers change (used by the window).
+- Textures must be UE texture assets of the project or the engine.
+
+## 6. Level, camera and scene
+
+- **Level:** `liveUnrealViewport -loadLevel /Game/Maps/MyLevel` asks UE to open that level and stores it on the scene settings node, so the scene opens the same level when it connects again.
+- **Camera:** *Pull UE Camera to This Panel's Camera* (`-pullCamera <camera>`) copies UE's active camera (position, rotation, field of view) onto the Maya camera.
+- **Full resend:** `liveUnrealViewport -fullSync` sends the whole scene again (normally done on connect and when a scene is opened).
+
+## 7. Lights
+
+Maya lights are sent to UE (directional, point, spot and area lights) with color and intensity converted to UE units; other light types (ambient, volume) are not sent.
+
+- `luvSendToUe` (bool on the light, default on): turn off to keep a light Maya-only.
+- `luvUe<Property>` attributes on a light shape set the UE light property of that name (for example `luvUeAttenuationRadius`, `luvUeSourceRadius`); `luvUeIntensity` replaces the converted intensity.
+- `lightIntensityScale` on the settings node (or `liveUnrealViewport -lightIntensityScale X`) scales all sent intensities; `sendLights` turns light sending off for the scene.
+
+## 8. Engine Actors, collision and bake
+
+- **Engine Actor:** *Create Engine Actor* makes a `luvEngineActor` locator. Set its `assetPath` to a UE asset: a static mesh, skeletal mesh, Niagara system, actor Blueprint or actor class (e.g. `/Game/Props/SM_Chair.SM_Chair`). UE places a matching actor at the locator's transform and sets the properties listed in its `props` attribute on the actor or its root component (same name/kind/value entries as material parameters). The actor is temporary (not saved with the level); a path UE cannot find or place is reported in the Script Editor.
+- **Collision:** *Collision On for Selection* sets `luvCollision` on the selected mesh shapes; UE builds collision for them (traces hit them in the editor); *Collision Off for Selection* removes it. The collision is rebuilt at most once per second while the mesh deforms, on a worker thread.
+- **Bake:** *Bake Selection to Static Mesh* (`liveUnrealViewport -bake <mesh>`) saves the mesh's current shape as a static mesh asset in UE (`/Game/LiveUnrealViewport/Baked/<shape name>`), with material instances for slots that carry Maya parameter values.
+
+## 9. Scene settings node
+
+The Live Panel's sections (§2) edit the scene's `luvSettings` node; `liveUnrealViewport -settingsNode` selects it, creating it when missing. Its values travel with the scene file and win over the user preferences:
+
+| Attribute | Default | Meaning |
+|---|---|---|
+| `levelPath` | empty | UE level to open on connect |
+| `screenPercentage` | 100 | UE's render resolution in percent of the panel size |
+| `renderWarmup` | 16 | Extra UE passes per playblast frame, and for the still image after a move |
+| `engineWarmup` | 0 | Engine ticks the first playblast frame is held for |
+| `sendLights` | on | Send Maya lights |
+| `lightIntensityScale` | 1.0 | Factor on sent light intensities |
+| `outputMode` | Lit | Lit, Unlit, world Normal or scene Depth |
+| `motionBlur`, `bloom`, `lensFlares`, `vignette`, `fog`, `ambientOcclusion`, `filmGrain` | on | The level's effect; off leaves it out of the UE view |
+| `autoExposure` | on | The level's auto exposure; off uses `fixedEv100` |
+| `exposureCompensation` | 0 | EV added to the auto exposure |
+| `fixedEv100` | 1 | Exposure without auto exposure (higher is darker) |
+
+## 10. UE console variables
+
+Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command line):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `luv.WorldAdvance` | 2 | How the editor world keeps ticking while Maya is connected (0 leave as is, 1 realtime level viewports, 2 an invisible realtime client) |
+| `luv.LowLatency` | 1 | Render thread does not run a frame behind while connected (shorter delay) |
+| `luv.ReadbackPollMs` | 1 | How often a finished frame is checked for, in ms |
+| `luv.CameraCutWarmup` | 64 | Passes for the first frame after a camera cut |
+| `luv.FrameHistoryReset` | 0 | N > 0: each playblast frame drops temporal history at warm-up pass N − 1 |
+| `luv.PlayblastResetParticles` | 0 | 1: particle systems start over at each playblast start (not repeatable between runs) |
+| `luv.SequencerSync` | 0 | 1: the open level sequence follows Maya's time |
+| `luv.SequencerSyncOffset` | 0 | Seconds added to Maya's time for Sequencer |
+| `luv.CollisionCookAsync` | 1 | Collision built on a worker thread (0: on the game thread) |
+
+## 11. Troubleshooting
+
+- **"UE not connected":** UE is not running, the project does not have the plugin, or the plugin is disabled. Start UE with the project, then press *Start Live* again.
+- **"Several Unreal Editors are running":** more than one editor is free; pick one in the dialog, or use `-editor`. **"Another Maya session is already connected to that Unreal Editor":** each editor serves one Maya; disconnect the other Maya or connect to another editor.
+- **Maya does not find an editor that is running:** the Maya and UE plugins must come from the same package; plugins of different protocol versions do not see each other.
+- **"waiting for the first UE frame":** UE is still loading the level or compiling shaders (the first connection in a session can take a while).
+- **UE busy (shader compiling, level loading):** the panel keeps the last image until UE answers.
+- **"UE not responding: playblast frames show the last UE image":** UE stalled for more than 2 s during a playblast; the movie used the last UE image for those frames. The warning clears when UE answers again.
+- **Black or dark image:** the level has no lights or a strong exposure setting; check the level in UE. A material shows the default material when its path is wrong (Maya prints a warning naming the shading group).
+- **Slow on OpenGL Core:** OpenGL Core copies each image through memory. Switch Viewport 2.0 to DirectX 11 (*Preferences > Display > Rendering engine*) for the GPU path.
+- **UE messages** (warnings about materials, properties, assets) are shown in Maya's Script Editor.
+
+## 12. Known limits
+
+- One Maya per UE editor, all on the same computer (several pairs can run side by side); Windows only; Maya 2026 and UE 5.4 only.
+- Temporal anti-aliasing in UE can shift moving objects by a fraction of a pixel in playblasts; for exact registration, turn UE's anti-aliasing off (`r.AntiAliasingMethod 0`).
+- Particle effects are not repeatable between playblasts.
+- Deforming meshes have no motion-blur velocities, and their global illumination comes from screen traces only.
+- Collision answers traces in the editor world; physics simulation (Play/Simulate) runs on a copy of the level, which does not include the streamed meshes.
+- With 500k-triangle meshes on OpenGL Core and Maya's DG evaluation, about 4 % of UE frames are skipped at 24 fps.
+- The UE image is a tone-mapped sRGB image (no HDR path).
+- Textures must be UE assets of the project or the engine.

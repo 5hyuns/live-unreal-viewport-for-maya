@@ -1,0 +1,878 @@
+#include "LuvSession.h"
+
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "Editor/EditorPerformanceSettings.h"
+#include "HAL/IConsoleManager.h"
+#include "LevelSequenceEditorBlueprintLibrary.h"
+#include "MovieSceneSequencePlayer.h"
+#include "LiveUnrealViewportSubsystem.h"
+#include "Engine/World.h"
+#include "HAL/Event.h"
+#include "Misc/App.h"
+#include "Misc/Paths.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
+#include "HAL/RunnableThread.h"
+#include "LuvFrameRenderer.h"
+#include "Engine/StaticMesh.h"
+#include "LuvBake.h"
+#include "LuvCameraPull.h"
+#include "LuvLevel.h"
+#include "LuvProperties.h"
+#include "LuvIpcInclude.h"
+#include "LuvLog.h"
+#include "LuvMaterialPicker.h"
+#include "LuvMeshComponent.h"
+#include "LuvSceneReplica.h"
+#include "LuvWorldAdvance.h"
+#include "Editor.h"
+#include "NiagaraComponent.h"
+#include "UObject/UObjectIterator.h"
+#include "ShaderCompiler.h"
+
+using namespace luv::protocol;
+
+namespace
+{
+TAutoConsoleVariable<int32> CVarSequencerSync(TEXT("luv.SequencerSync"), 0,
+	TEXT("1: while a level sequence is open in Sequencer, move its playhead to Maya's time plus luv.SequencerSyncOffset."),
+	ECVF_Default);
+TAutoConsoleVariable<float> CVarSequencerSyncOffset(TEXT("luv.SequencerSyncOffset"), 0.0f,
+	TEXT("Seconds added to Maya's time when luv.SequencerSync moves the Sequencer playhead."), ECVF_Default);
+TAutoConsoleVariable<int32> CVarLowLatency(TEXT("luv.LowLatency"), 1,
+	TEXT("1: while Maya is connected, the render thread does not run a frame behind the game thread ")
+	TEXT("(r.OneFrameThreadLag 0), so each frame reaches Maya sooner. The previous value comes back on disconnect."),
+	ECVF_Default);
+
+TAutoConsoleVariable<int32> CVarPlayblastResetParticles(TEXT("luv.PlayblastResetParticles"), 0,
+	TEXT("1: particle systems in the level start over when a playblast starts, so a one-shot effect plays from its ")
+	TEXT("start in every playblast. Their random numbers are not repeated, so two playblasts of the same frames ")
+	TEXT("can differ where particles are. 0 (default): they carry on from wherever they are."),
+	ECVF_Default);
+
+// Starts every particle system of World over (its simulation and spawning),
+// as at the moment it was activated.
+void ResetParticles(UWorld* World)
+{
+	if (!World)
+	{
+		return;
+	}
+	int32 Count = 0;
+	for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+	{
+		UNiagaraComponent* Component = *It;
+		if (Component->GetWorld() == World && Component->IsRegistered() && Component->GetAsset())
+		{
+			Component->ResetSystem();
+			++Count;
+		}
+	}
+	UE_LOG(LogLiveUnrealViewport, Verbose, TEXT("Playblast start: %d particle system(s) started over."), Count);
+}
+
+// Moves the open level sequence's playhead to Maya's time (luv.SequencerSync).
+void SyncSequencer(const FLuvMayaTime& Time)
+{
+	if (CVarSequencerSync.GetValueOnGameThread() == 0 || !ULevelSequenceEditorBlueprintLibrary::GetCurrentLevelSequence())
+	{
+		return;
+	}
+	const float Seconds = float(Time.Seconds + CVarSequencerSyncOffset.GetValueOnGameThread());
+	ULevelSequenceEditorBlueprintLibrary::SetGlobalPosition(
+		FMovieSceneSequencePlaybackParams(Seconds, EUpdatePositionMethod::Scrub));
+}
+
+std::string ToUtf8(const FString& S)
+{
+	const FTCHARToUTF8 Converted(*S);
+	return std::string(Converted.Get(), Converted.Length());
+}
+
+// MaterialInfo for each slot whose material was loaded, NodeError for each
+// slot that fell back to the default material and for each engine actor that
+// could not be placed, a warning Log event for each ignored parameter.
+void WriteMaterialEvents(RecordWriter& W, const FLuvSceneReplica::FApplyResult& Applied)
+{
+	for (const FLuvMaterialInfo& Info : Applied.MaterialInfos)
+	{
+		std::vector<std::string> Strings;  // owns what Params points at
+		Strings.reserve(size_t(Info.Params.Num()) * 2);
+		std::vector<Param> Params;
+		for (const FLuvParam& In : Info.Params)
+		{
+			Param& P = Params.emplace_back();
+			P.name = Strings.emplace_back(ToUtf8(In.Name.ToString()));
+			P.text = Strings.emplace_back(ToUtf8(In.Text));
+			P.kind = In.Kind;
+			P.value[0] = In.Value.R;
+			P.value[1] = In.Value.G;
+			P.value[2] = In.Value.B;
+			P.value[3] = In.Value.A;
+		}
+		MaterialInfoEvent* E = W.begin<MaterialInfoEvent>();
+		if (E)
+		{
+			E->slotId = Info.SlotId;
+			E->result = uint32(Info.Result);
+			E->materialPath = W.appendString(ToUtf8(Info.Path));
+			E->params = appendParams(W, Params);
+		}
+		W.end(E);
+	}
+	for (const FLuvSlotProblem& Problem : Applied.SlotProblems)
+	{
+		if (Problem.bError)
+		{
+			NodeErrorEvent* E = W.begin<NodeErrorEvent>();
+			if (E)
+			{
+				E->id = Problem.SlotId;
+				E->code = Problem.Code;
+				E->message = W.appendString(ToUtf8(Problem.Message));
+			}
+			W.end(E);
+		}
+		else
+		{
+			LogEvent* E = W.begin<LogEvent>();
+			if (E)
+			{
+				E->level = uint32(LogLevel::Warning);
+				E->message = W.appendString(ToUtf8(FString::Printf(TEXT("material slot %llu: %s"),
+					(unsigned long long)Problem.SlotId, *Problem.Message)));
+			}
+			W.end(E);
+		}
+	}
+	for (const FLuvNodeError& Error : Applied.NodeErrors)
+	{
+		NodeErrorEvent* E = W.begin<NodeErrorEvent>();
+		if (E)
+		{
+			E->id = Error.Id;
+			E->code = Error.Code;
+			E->message = W.appendString(ToUtf8(Error.Message));
+		}
+		W.end(E);
+	}
+	for (const FString& Info : Applied.Infos)
+	{
+		LogEvent* E = W.begin<LogEvent>();
+		if (E)
+		{
+			E->level = uint32(LogLevel::Info);
+			E->message = W.appendString(ToUtf8(Info));
+		}
+		W.end(E);
+	}
+	for (const FString& Warning : Applied.Warnings)
+	{
+		LogEvent* E = W.begin<LogEvent>();
+		if (E)
+		{
+			E->level = uint32(LogLevel::Warning);
+			E->message = W.appendString(ToUtf8(Warning));
+		}
+		W.end(E);
+	}
+}
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Thread bodies
+// ---------------------------------------------------------------------------
+
+class FLuvSession::FIoRunnable : public FRunnable
+{
+public:
+	explicit FIoRunnable(FLuvSession& InOwner) : Owner(InOwner) {}
+	virtual uint32 Run() override
+	{
+		Owner.RunIo();
+		return 0;
+	}
+
+private:
+	FLuvSession& Owner;
+};
+
+class FLuvSession::FHeartbeatRunnable : public FRunnable
+{
+public:
+	explicit FHeartbeatRunnable(FLuvSession& InOwner) : Owner(InOwner) {}
+	virtual uint32 Run() override
+	{
+		Owner.RunHeartbeat();
+		return 0;
+	}
+
+private:
+	FLuvSession& Owner;
+};
+
+// ---------------------------------------------------------------------------
+
+FLuvTimeStep FLuvSession::FAppTimeStep::Get() const
+{
+	return FLuvTimeStep{FApp::UseFixedTimeStep(), FApp::GetFixedDeltaTime()};
+}
+
+void FLuvSession::FAppTimeStep::Set(const FLuvTimeStep& Step)
+{
+	FApp::SetFixedDeltaTime(Step.FixedDelta);
+	FApp::SetUseFixedTimeStep(Step.bFixed);
+}
+
+FLuvSession::FLuvSession() = default;
+
+FLuvSession::~FLuvSession()
+{
+	Stop();
+}
+
+TStatId FLuvSession::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(FLuvSession, STATGROUP_Tickables);
+}
+
+bool FLuvSession::Start()
+{
+	if (Server)
+	{
+		return true;
+	}
+	auto NewServer = std::make_unique<luv::ipc::ServerSession>();
+	// Maya shows the project when several editors are running.
+	const FString ProjectFile = FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath());
+	if (!NewServer->start({}, std::string(TCHAR_TO_UTF8(FApp::GetProjectName())),
+			std::string(TCHAR_TO_UTF8(*ProjectFile))))
+	{
+		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Could not create the session objects (error %u)."),
+			unsigned(::GetLastError()));
+		return false;
+	}
+	Server = std::move(NewServer);
+	bStopping = false;
+	IoEventQueued = FPlatformProcess::GetSynchEventFromPool(false);
+	WorldTickHandle = FWorldDelegates::OnWorldTickStart.AddLambda([this](UWorld* World, ELevelTick, float) {
+		if (World && GEditor && World == GEditor->GetEditorWorldContext().World())
+		{
+			Playblast.OnWorldTick();
+		}
+	});
+
+	IoRunnable = MakeUnique<FIoRunnable>(*this);
+	HeartbeatRunnable = MakeUnique<FHeartbeatRunnable>(*this);
+	IoThread = FRunnableThread::Create(IoRunnable.Get(), TEXT("LiveUnrealViewportIO"), 0, TPri_AboveNormal);
+	HeartbeatThread = FRunnableThread::Create(HeartbeatRunnable.Get(), TEXT("LiveUnrealViewportHeartbeat"));
+
+	Status = FLuvSessionStatus();
+	Status.bStarted = true;
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Session ready, waiting for Maya (protocol %u.%u, process id %u)."),
+		unsigned(kVersionMajor), unsigned(kVersionMinor), unsigned(luv::ipc::currentPid()));
+	return true;
+}
+
+void FLuvSession::Stop()
+{
+	if (!Server)
+	{
+		return;
+	}
+	bStopping = true;
+	if (IoThread)
+	{
+		IoThread->WaitForCompletion();
+		delete IoThread;
+		IoThread = nullptr;
+	}
+	if (HeartbeatThread)
+	{
+		HeartbeatThread->WaitForCompletion();
+		delete HeartbeatThread;
+		HeartbeatThread = nullptr;
+	}
+	IoRunnable.Reset();
+	HeartbeatRunnable.Reset();
+
+	if (Status.bConnected)
+	{
+		OnDisconnected();
+	}
+	Playblast.OnDisconnect();
+	bHoldingFrame = false;
+	FWorldDelegates::OnWorldTickStart.Remove(WorldTickHandle);
+	WorldTickHandle.Reset();
+	EndThrottleOverride();
+	EndLowLatency();
+	WorldAdvance.Reset();
+	Renderer.Reset();  // flushes the render thread, which uses the server
+	Replica.Reset();
+	MaterialPicker.Reset();
+	Server->stop();
+	Server.reset();
+	IoEvents.Empty();
+	FPlatformProcess::ReturnSynchEventToPool(IoEventQueued);
+	IoEventQueued = nullptr;
+	Status = FLuvSessionStatus();
+}
+
+// IO thread: never touches UObjects, only the server's request side.
+void FLuvSession::RunIo()
+{
+	uint32 KnownPid = 0;
+	while (!bStopping)
+	{
+		const luv::ipc::WaitResult Result = Server->waitForRequest(100);
+		if (Result == luv::ipc::WaitResult::PeerDied)
+		{
+			if (KnownPid != 0)
+			{
+				FIoEvent Event;
+				Event.Kind = FIoEvent::EKind::Disconnected;
+				Event.ClientPid = KnownPid;  // the client that went away
+				IoEvents.Enqueue(MoveTemp(Event));
+				IoEventQueued->Trigger();
+				KnownPid = 0;
+			}
+			continue;
+		}
+		if (Result != luv::ipc::WaitResult::Signaled)
+		{
+			continue;
+		}
+		FIoEvent Event;
+		if (!Server->takeRequest(Event.Bytes))
+		{
+			continue;
+		}
+		KnownPid = Server->clientPid();
+		Event.ClientPid = KnownPid;
+		IoEvents.Enqueue(MoveTemp(Event));
+		IoEventQueued->Trigger();
+	}
+}
+
+void FLuvSession::RunHeartbeat()
+{
+	while (!bStopping)
+	{
+		Server->heartbeat();
+		FPlatformProcess::Sleep(0.1f);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Game thread
+// ---------------------------------------------------------------------------
+
+void FLuvSession::Tick(float DeltaTime)
+{
+	if (!Server)
+	{
+		return;
+	}
+	const bool bCompiling = GShaderCompilingManager && GShaderCompilingManager->IsCompiling();
+	Server->setBusy(bCompiling ? BusyReason::ShaderCompile : BusyReason::None);
+	if (Renderer)
+	{
+		Renderer->Poll();
+	}
+	PostMaterialPicks();
+
+	// Engine warm-up: the first playblast frame waits here while the world
+	// ticks (one tick per editor frame, by the fixed time step). Maya waits
+	// for that frame meanwhile, so no request arrives.
+	if (bHoldingFrame)
+	{
+		if (HoldTicksLeft > 0 && --HoldTicksLeft > 0)
+		{
+			return;
+		}
+		bHoldingFrame = false;
+		RenderView(HeldView);
+		WaitForNextPlayblastRequest();
+		return;
+	}
+
+	// Every request is applied to the replicated scene, but of the
+	// interactive ones only the newest is rendered. Deterministic requests
+	// are each rendered.
+	TArray<FIoEvent> Pending;
+	FIoEvent Event;
+	while (IoEvents.Dequeue(Event))
+	{
+		if (Event.Kind == FIoEvent::EKind::Disconnected)
+		{
+			// That client's requests that arrived before the disconnect are
+			// dropped. A disconnect for a client that is already replaced by
+			// a new one (quick reconnect) leaves the new one alone.
+			Pending.RemoveAll([&Event](const FIoEvent& Request) { return Request.ClientPid == Event.ClientPid; });
+			if (Status.bConnected && Status.MayaPid == Event.ClientPid)
+			{
+				OnDisconnected();
+			}
+			continue;
+		}
+		if (!Status.bConnected || Status.MayaPid != Event.ClientPid)
+		{
+			if (Status.bConnected)
+			{
+				OnDisconnected();
+			}
+			OnConnected(Event.ClientPid);
+		}
+		Pending.Add(MoveTemp(Event));
+	}
+
+	for (int32 Index = 0; Index < Pending.Num(); ++Index)
+	{
+		const std::vector<std::byte>& Bytes = Pending[Index].Bytes;
+		const auto* Header = reinterpret_cast<const RequestHeader*>(Bytes.data());
+		const bool bLast = Index == Pending.Num() - 1;
+		const bool bDeterministic = (Header->flags & kRequestDeterministic) != 0;
+		HandleRequest(Bytes, bLast || bDeterministic);
+	}
+	Status.bPlayblast = Playblast.IsActive();
+	if (Playblast.IsActive() && !bHoldingFrame)
+	{
+		WaitForNextPlayblastRequest();
+	}
+}
+
+void FLuvSession::WaitForNextPlayblastRequest()
+{
+	const double Deadline = FPlatformTime::Seconds() + FLuvPlayblast::kIdleSeconds;
+	while (IoEvents.IsEmpty())
+	{
+		const double Left = Deadline - FPlatformTime::Seconds();
+		if (Left <= 0.0)
+		{
+			Playblast.OnIdleTimeout();
+			Status.bPlayblast = false;
+			return;
+		}
+		IoEventQueued->Wait(FTimespan::FromSeconds(Left));
+	}
+}
+
+void FLuvSession::OnConnected(uint32 Pid)
+{
+	Status.bConnected = true;
+	Status.MayaPid = Pid;
+	BeginThrottleOverride();
+	BeginLowLatency();
+	if (!WorldAdvance)
+	{
+		WorldAdvance = MakeUnique<FLuvWorldAdvance>();
+	}
+	WorldAdvance->Begin();
+	Status.WorldAdvanceMode = WorldAdvance->ActiveMode();
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya connected (pid %u)."), Pid);
+}
+
+void FLuvSession::OnDisconnected()
+{
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya disconnected (pid %u)."), Status.MayaPid);
+	Status.bConnected = false;
+	Status.MayaPid = 0;
+	Playblast.OnDisconnect();
+	Status.bPlayblast = false;
+	bHoldingFrame = false;
+	if (Replica)
+	{
+		Replica->Clear();
+	}
+	if (MaterialPicker)
+	{
+		MaterialPicker->Close();
+		MaterialPicker->TakePicks();
+	}
+	Status.NodeCount = 0;
+	EndThrottleOverride();
+	EndLowLatency();
+	if (WorldAdvance)
+	{
+		WorldAdvance->End();
+	}
+	Status.WorldAdvanceMode = 0;
+}
+
+void FLuvSession::LoadLevel(const FString& Path, FLuvSceneReplica::FApplyResult& Applied)
+{
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	// Loading blocks the game thread; Maya sees "busy: level load" through
+	// the heartbeat meanwhile. Tick sets the busy reason again next frame.
+	Server->setBusy(BusyReason::LevelLoad);
+	const FLuvLevelResult Result = LuvLevel::Load(Path, World, [this]()
+	{
+		// Nothing of ours may keep the old world alive.
+		if (Replica)
+		{
+			Replica->Clear();
+		}
+		Status.NodeCount = 0;
+	});
+	if (Result.Outcome == FLuvLevelResult::EOutcome::Failed)
+	{
+		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("%s"), *Result.Message);
+		Applied.Warnings.Add(Result.Message);
+	}
+	else
+	{
+		UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s"), *Result.Message);
+		Applied.Infos.Add(Result.Message);
+	}
+}
+
+void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRender)
+{
+	const double ApplyStart = FPlatformTime::Seconds();
+	const RequestHeader* Header = nullptr;
+	bool bValid = false;
+	RecordReader Reader = readRequest(Bytes.data(), uint32(Bytes.size()), Header, bValid);
+	if (!bValid)
+	{
+		return;
+	}
+	FLuvViewRequest View;
+	TArray<uint64> BakeIds;
+	FString LevelPath;
+	int32 CameraPulls = 0;
+	View.Seq = Header->seq;
+	View.bDeterministic = (Header->flags & kRequestDeterministic) != 0;
+	bool bHaveView = false;
+	double Fps = 0.0;
+	bool bHaveTime = false;
+	FLuvMayaTime MayaTime;
+	uint32 EngineWarmup = 0;
+	bool bCameraCutFlag = false;
+	RecordView Record;
+	while (Reader.next(Record))
+	{
+		if (const TimeRecord* T = Record.as<TimeRecord>())
+		{
+			Fps = T->fps;
+			MayaTime.Seconds = T->seconds;
+			MayaTime.Frame = T->frame;
+			MayaTime.Fps = T->fps;
+			MayaTime.bPlaying = (T->flags & kTimePlaying) != 0;
+			bHaveTime = true;
+		}
+		RenderSettingsRecord Settings;
+		if (readRenderSettings(Record, Settings))
+		{
+			View.WarmupPasses = Settings.warmupCount;
+			View.ScreenPercentage = Settings.screenPercentage > 0.0f ? Settings.screenPercentage : 100.0f;
+			View.OutputMode = Settings.outputMode <= uint32(OutputMode::Depth) ? Settings.outputMode : 0;
+			View.ViewFlags = Settings.viewFlags;
+			View.ExposureCompensation = FMath::IsFinite(Settings.exposureCompensation) ? Settings.exposureCompensation : 0.0f;
+			View.FixedEV100 = FMath::IsFinite(Settings.fixedEv100) ? Settings.fixedEv100 : 1.0f;
+			EngineWarmup = Settings.engineWarmupCount;
+			bCameraCutFlag = (Settings.flags & kRenderCameraCut) != 0;
+		}
+		if (const CommandRecord* C = Record.as<CommandRecord>())
+		{
+			if (C->command == uint32(CommandKind::OpenMaterialPicker))
+			{
+				if (!MaterialPicker)
+				{
+					MaterialPicker = MakeUnique<FLuvMaterialPicker>();
+				}
+				MaterialPicker->Open(C->targetId);
+			}
+			else if (C->command == uint32(CommandKind::BakeToStaticMesh))
+			{
+				BakeIds.AddUnique(C->targetId);  // after the request's frames are applied
+			}
+			else if (C->command == uint32(CommandKind::PullUeCamera))
+			{
+				++CameraPulls;
+			}
+			else if (C->command == uint32(CommandKind::LoadLevel))
+			{
+				std::string_view Path;
+				if (stringInRecord(Reader, Record, C->argument) && Reader.string(C->argument, Path))
+				{
+					LevelPath = LuvProperties::ToString(Path);
+				}
+			}
+		}
+		if (const CameraPropsRecord* Lens = Record.as<CameraPropsRecord>())
+		{
+			View.bDepthOfField = (Lens->flags & kCameraDepthOfField) != 0 && Lens->fStop > 0.0 &&
+				Lens->focusDistance > 0.0 && Lens->filmBackWidth > 0.0;
+			View.FStop = float(Lens->fStop);
+			View.FocusDistance = float(Lens->focusDistance);
+			View.SensorWidthMm = float(Lens->filmBackWidth);
+		}
+		if (const ViewRecord* V = Record.as<ViewRecord>())
+		{
+			View.Width = V->width;
+			View.Height = V->height;
+			std::memcpy(View.CameraWorld, V->cameraWorld.m, sizeof View.CameraWorld);
+			std::memcpy(View.Projection, V->projection.m, sizeof View.Projection);
+			View.NearClip = V->nearClip;
+			View.FarClip = V->farClip;
+			View.bOrtho = V->ortho != 0;
+			View.Up = V->upAxis == uint32(UpAxis::Z) ? LuvCoords::EMayaUp::Z : LuvCoords::EMayaUp::Y;
+			bHaveView = true;
+		}
+	}
+	if (bHaveView)
+	{
+		LastUp = View.Up;
+	}
+	const FLuvPlayblast::FFrame Frame =
+		Playblast.OnRequest((Header->flags & kRequestPlayblast) != 0, Fps, EngineWarmup, bCameraCutFlag);
+	View.bCameraCut = Frame.bCameraCut;
+	if (Frame.bPlayblast && Frame.bCameraCut && CVarPlayblastResetParticles.GetValueOnGameThread() != 0)
+	{
+		ResetParticles(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr);
+	}
+	// Maya's time goes out before the scene is applied and rendered, so
+	// whatever follows it (OnMayaTimeChanged) is seen in this frame.
+	if (bHaveTime)
+	{
+		MayaTime.bPlayblast = Frame.bPlayblast;
+		if (ULiveUnrealViewportSubsystem* Subsystem = ULiveUnrealViewportSubsystem::Get())
+		{
+			Subsystem->SetMayaTime(MayaTime);
+		}
+		SyncSequencer(MayaTime);
+	}
+
+	if (!Replica)
+	{
+		Replica = MakeUnique<FLuvSceneReplica>();
+	}
+	FLuvSceneReplica::FApplyResult Applied;
+	Replica->Apply(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr, Bytes.data(), uint32(Bytes.size()),
+		LastUp, Applied);
+	Status.NodeCount = Replica->NumNodes();
+	for (uint64 Id : BakeIds)
+	{
+		USceneComponent* Component = Replica->FindComponent(Id);
+		// Named after the Maya node, not the component (whose name carries
+		// the suffix that keeps it unique among the root's components).
+		FString Name = Replica->FindMayaName(Id);
+		if (Name.IsEmpty())
+		{
+			Name = Component ? Component->GetName() : FString::Printf(TEXT("node %llu"), (unsigned long long)Id);
+		}
+		const FLuvBakeResult Baked = LuvBake::Bake(Cast<ULuvMeshComponent>(Component), Name, true);
+		if (!Baked.Error.IsEmpty())
+		{
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("%s"), *Baked.Error);
+			Applied.Warnings.Add(Baked.Error);
+		}
+		if (Baked.Mesh)
+		{
+			const FString Message = FString::Printf(TEXT("baked '%s' to %s"), *Name, *Baked.Mesh->GetPathName());
+			UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s"), *Message);
+			Applied.Infos.Add(Message);
+		}
+	}
+	// The level goes last: the request's scene was applied to the old
+	// level and goes away with it; Maya sends a full sync after a LoadLevel.
+	if (!LevelPath.IsEmpty())
+	{
+		LoadLevel(LevelPath, Applied);
+	}
+	// UE's viewport camera, in Maya's convention for the up axis Maya uses.
+	TArray<FLuvUeCamera> Cameras;
+	for (int32 Pull = 0; Pull < CameraPulls; ++Pull)
+	{
+		FLuvUeCamera Camera;
+		if (LuvCameraPull::ActiveViewportCamera(Camera))
+		{
+			Cameras.Add(Camera);
+			double Maya[4][4];
+			LuvCoords::CameraToMaya(Camera.Pose, LastUp, Maya);
+			const FString Message = FString::Printf(TEXT("viewport camera sent: position %.4f %.4f %.4f, horizontal FOV %.4f"),
+				Maya[3][0], Maya[3][1], Maya[3][2], Camera.HorizontalFovDegrees);
+			UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s"), *Message);
+			Applied.Infos.Add(Message);
+		}
+		else
+		{
+			const FString Message = TEXT("no perspective level viewport to take the camera from");
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("%s"), *Message);
+			Applied.Warnings.Add(Message);
+		}
+	}
+	if (Cameras.Num() > 0)
+	{
+		const LuvCoords::EMayaUp Up = LastUp;
+		Server->postEvents([&Cameras, Up](RecordWriter& W)
+		{
+			for (const FLuvUeCamera& Camera : Cameras)
+			{
+				UeCameraEvent* E = W.begin<UeCameraEvent>();
+				if (E)
+				{
+					LuvCoords::CameraToMaya(Camera.Pose, Up, E->cameraWorld.m);
+					E->horizontalFovRadians = FMath::DegreesToRadians(Camera.HorizontalFovDegrees);
+				}
+				W.end(E);
+			}
+		});
+	}
+	if (Applied.TopologyWanted.Num() > 0 || Applied.MaterialInfos.Num() > 0 || Applied.SlotProblems.Num() > 0 ||
+		Applied.Warnings.Num() > 0 || Applied.NodeErrors.Num() > 0 || Applied.Infos.Num() > 0)
+	{
+		Server->postEvents([&Applied](RecordWriter& W)
+		{
+			for (uint64 Id : Applied.TopologyWanted)
+			{
+				TopologyRequestEvent* E = W.begin<TopologyRequestEvent>();
+				if (E)
+				{
+					E->id = Id;
+				}
+				W.end(E);
+			}
+			WriteMaterialEvents(W, Applied);
+		});
+	}
+	Status.LastApplyMs = (FPlatformTime::Seconds() - ApplyStart) * 1000.0;
+	// Requests applied but not rendered add to the next rendered frame's time.
+	ApplyMsSinceRender += Status.LastApplyMs;
+	Status.LastSeq = Header->seq;
+	++Status.RequestsHandled;
+	if (!bRender || !bHaveView || View.Width == 0 || View.Height == 0 || View.Width > 16384 || View.Height > 16384)
+	{
+		return;
+	}
+
+	if (Frame.EngineWarmupTicks > 0)
+	{
+		HeldView = View;
+		HoldTicksLeft = Frame.EngineWarmupTicks;
+		bHoldingFrame = true;
+		return;
+	}
+	RenderView(View);
+}
+
+void FLuvSession::PostMaterialPicks()
+{
+	if (!MaterialPicker)
+	{
+		return;
+	}
+	TArray<FLuvMaterialPick> Picks = MaterialPicker->TakePicks();
+	if (Picks.Num() == 0 || !Status.bConnected)
+	{
+		return;
+	}
+	Server->postEvents([&Picks](RecordWriter& W)
+	{
+		for (const FLuvMaterialPick& Pick : Picks)
+		{
+			MaterialPickedEvent* E = W.begin<MaterialPickedEvent>();
+			if (E)
+			{
+				E->slotId = Pick.SlotId;
+				E->materialPath = W.appendString(ToUtf8(Pick.Path));
+			}
+			W.end(E);
+		}
+	});
+}
+
+void FLuvSession::RenderView(FLuvViewRequest& View)
+{
+	if (!Renderer)
+	{
+		Renderer = MakeUnique<FLuvFrameRenderer>(*Server);
+	}
+	const double RenderStart = FPlatformTime::Seconds();
+	View.ApplyMs = ApplyMsSinceRender;
+	ApplyMsSinceRender = 0.0;
+	const uint64 Ticket = Renderer->Render(View);
+	if (View.bDeterministic && Ticket != 0)
+	{
+		Renderer->WaitForFrame(Ticket, 30.0);
+	}
+	Status.Width = View.Width;
+	Status.Height = View.Height;
+	Status.LastRenderMs = (FPlatformTime::Seconds() - RenderStart) * 1000.0;
+}
+
+// The editor normally drops to a few frames per second in the background.
+// The user works in Maya, so the editor is always in the background while
+// connected. The setting is changed in memory only and never saved, so the
+// user's preference file is not touched.
+void FLuvSession::BeginThrottleOverride()
+{
+	if (Status.bThrottleOverrideActive)
+	{
+		return;
+	}
+	UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
+	bSavedThrottleSetting = Settings->bThrottleCPUWhenNotForeground;
+	Settings->bThrottleCPUWhenNotForeground = false;
+	// The editor also slows down when all its windows are minimized, whatever
+	// the setting says; this delegate keeps it at full speed.
+	if (GEditor)
+	{
+		GEditor->ShouldDisableCPUThrottlingDelegates.Add(
+			UEditorEngine::FShouldDisableCPUThrottling::CreateRaw(this, &FLuvSession::KeepEditorAtFullSpeed));
+	}
+	Status.bThrottleOverrideActive = true;
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Background throttling turned off while Maya is connected (was %s)."),
+		bSavedThrottleSetting ? TEXT("on") : TEXT("off"));
+}
+
+void FLuvSession::BeginLowLatency()
+{
+	IConsoleVariable* ThreadLag = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag"));
+	if (bLowLatencyActive || !ThreadLag || CVarLowLatency.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	SavedThreadLag = ThreadLag->GetInt();
+	// Set with the priority it already has, so a value from the command line
+	// or an ini is overridden for the session and put back afterwards.
+	ThreadLag->Set(0, EConsoleVariableFlags(ThreadLag->GetFlags() & ECVF_SetByMask));
+	bLowLatencyActive = true;
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("r.OneFrameThreadLag 0 while Maya is connected (was %d)."), SavedThreadLag);
+}
+
+void FLuvSession::EndLowLatency()
+{
+	if (!bLowLatencyActive)
+	{
+		return;
+	}
+	bLowLatencyActive = false;
+	if (IConsoleVariable* ThreadLag = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag")))
+	{
+		ThreadLag->Set(SavedThreadLag, EConsoleVariableFlags(ThreadLag->GetFlags() & ECVF_SetByMask));
+		UE_LOG(LogLiveUnrealViewport, Log, TEXT("r.OneFrameThreadLag restored (%d)."), SavedThreadLag);
+	}
+}
+
+void FLuvSession::EndThrottleOverride()
+{
+	if (!Status.bThrottleOverrideActive)
+	{
+		return;
+	}
+	UEditorPerformanceSettings* Settings = GetMutableDefault<UEditorPerformanceSettings>();
+	Settings->bThrottleCPUWhenNotForeground = bSavedThrottleSetting;
+	if (GEditor)
+	{
+		GEditor->ShouldDisableCPUThrottlingDelegates.RemoveAll(
+			[this](const UEditorEngine::FShouldDisableCPUThrottling& D) { return D.IsBoundToObject(this); });
+	}
+	Status.bThrottleOverrideActive = false;
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Background throttling restored (%s)."),
+		bSavedThrottleSetting ? TEXT("on") : TEXT("off"));
+}

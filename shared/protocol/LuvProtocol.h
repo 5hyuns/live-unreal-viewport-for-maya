@@ -1,0 +1,940 @@
+// LuvProtocol.h - wire format shared by the Maya plugin and the UE plugin.
+//
+// Header-only and free of platform headers. Every struct here lives in shared
+// memory, so the layouts are pinned with static_assert.
+//
+// Requires C++20 (std::atomic_ref).
+#pragma once
+
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string_view>
+#include <type_traits>
+
+namespace luv::protocol {
+
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+
+// ---------------------------------------------------------------------------
+// Versions and magics
+// ---------------------------------------------------------------------------
+
+// 2.0: every editor's kernel objects carry its process id, so several
+// editors can run at once and Maya picks one; the control block names the
+// editor's project. 2.1: render settings carry view options (motion blur,
+// exposure, bloom and other post effects).
+inline constexpr u16 kVersionMajor = 2;
+inline constexpr u16 kVersionMinor = 1;
+
+// Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
+// slot and Maya's read slot, plus one to spare.
+inline constexpr u32 kGpuTextures = 6;
+
+constexpr u32 fourCC(char a, char b, char c, char d) {
+    return u32(u8(a)) | (u32(u8(b)) << 8) | (u32(u8(c)) << 16) | (u32(u8(d)) << 24);
+}
+
+inline constexpr u32 kControlMagic = fourCC('L', 'U', 'V', 'C');
+inline constexpr u32 kRequestMagic = fourCC('L', 'U', 'V', 'Q');
+inline constexpr u32 kResponseMagic = fourCC('L', 'U', 'V', 'S');
+
+inline constexpr u32 kAlign = 8;
+
+constexpr u32 alignUp(u32 v, u32 a = kAlign) { return (v + (a - 1)) & ~(a - 1); }
+
+// ---------------------------------------------------------------------------
+// Atomic access to plain fields in shared memory
+// ---------------------------------------------------------------------------
+
+template <class T>
+inline T atomicLoad(const T& field) {
+    return std::atomic_ref<T>(const_cast<T&>(field)).load(std::memory_order_acquire);
+}
+template <class T>
+inline void atomicStore(T& field, T value) {
+    std::atomic_ref<T>(field).store(value, std::memory_order_release);
+}
+template <class T>
+inline T atomicExchange(T& field, T value) {
+    return std::atomic_ref<T>(field).exchange(value, std::memory_order_acq_rel);
+}
+template <class T>
+inline T atomicIncrement(T& field) {
+    return std::atomic_ref<T>(field).fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+// ---------------------------------------------------------------------------
+// References inside a region (offsets from the region start, 0 = none)
+// ---------------------------------------------------------------------------
+
+struct StringRef {
+    u32 offset;
+    u32 byteLength;  // authoritative; a trailing NUL is written but not counted
+};
+static_assert(sizeof(StringRef) == 8);
+
+struct ArrayRef {
+    u32 offset;
+    u32 count;  // element count; float arrays count scalars (positions: 3 per vertex)
+};
+static_assert(sizeof(ArrayRef) == 8);
+
+// ---------------------------------------------------------------------------
+// Control block (created by UE, 4096 bytes)
+// ---------------------------------------------------------------------------
+
+enum class SessionState : u32 { Idle = 0, Connected = 1, Closing = 2 };
+enum class BusyReason : u32 { None = 0, ShaderCompile = 1, LevelLoad = 2, RenderWarmup = 3 };
+
+struct ControlBlock {
+    u32 magic;
+    u16 versionMajor;
+    u16 versionMinor;
+    u32 uePid;
+    u32 mayaPid;     // 0 = no client
+    u32 state;       // SessionState
+    u32 busyReason;  // BusyReason
+    u64 heartbeat;   // bumped every 100 ms by UE
+    u32 reqGen;      // written by Maya
+    u32 reqBytes;
+    u32 respGen;     // written by UE
+    u32 respBytes;
+    u64 lastConsumedSeq;
+    // GPU image sharing (1.6). Maya's side, written on connect.
+    u32 mayaGpu;          // 1 = Maya's viewport runs on Direct3D 11 and can open shared textures
+    u32 pad0;
+    u64 mayaAdapterLuid;  // LUID of the adapter of Maya's device
+    u64 mayaRelease[kGpuTextures];  // Maya fence value signaled after Maya copied each texture pair
+    // UE's side, filled before gpuGen is bumped. Handles are NT handles valid
+    // in process gpuPid only.
+    u32 gpuGen;           // bumped when UE rebuilds the shared set; 0 = no shared set
+    u32 gpuPid;
+    u32 gpuWidth;
+    u32 gpuHeight;
+    u64 colorHandle[kGpuTextures];  // BGRA8
+    u64 depthHandle[kGpuTextures];  // R32F linear depth, cm
+    u64 ueFenceHandle;    // UE signals it after writing a pair
+    u64 mayaFenceHandle;  // Maya signals it after copying a pair
+    // The editor's project (2.0), UTF-8, NUL-terminated, written by UE before
+    // magic: shown to the user when choosing among editors.
+    char projectName[64];   // e.g. "MyGame"
+    char projectFile[512];  // full path of the .uproject file
+    u8 reserved[4096 - 248 - 576];
+};
+static_assert(sizeof(ControlBlock) == 4096);
+static_assert(offsetof(ControlBlock, mayaGpu) == 56);
+static_assert(offsetof(ControlBlock, gpuGen) == 120);
+static_assert(offsetof(ControlBlock, mayaFenceHandle) == 240);
+static_assert(offsetof(ControlBlock, projectName) == 248);
+static_assert(offsetof(ControlBlock, projectFile) == 312);
+static_assert(offsetof(ControlBlock, heartbeat) == 24);
+static_assert(offsetof(ControlBlock, reqGen) == 32);
+static_assert(offsetof(ControlBlock, lastConsumedSeq) == 48);
+
+// ---------------------------------------------------------------------------
+// Request region (created by Maya)
+// ---------------------------------------------------------------------------
+
+enum RequestFlags : u32 {
+    kRequestFullSync = 1u << 0,
+    kRequestDeterministic = 1u << 1,
+    kRequestPlayblast = 1u << 2,
+};
+
+struct RequestHeader {
+    u32 magic;
+    u32 totalBytes;  // header + all records
+    u64 seq;         // starts at 1, strictly increasing
+    u32 flags;       // RequestFlags
+    u32 recordCount;
+    u32 firstRecord;  // offset
+    u32 pad0;
+    u64 eventsHandled;  // number of the last UE event Maya has handled (0 = none)
+    u8 reserved[24];
+};
+static_assert(sizeof(RequestHeader) == 64);
+static_assert(offsetof(RequestHeader, seq) == 8);
+static_assert(offsetof(RequestHeader, firstRecord) == 24);
+static_assert(offsetof(RequestHeader, eventsHandled) == 32);
+
+struct RecordHeader {
+    u16 type;
+    u16 flags;
+    u32 size;  // includes this header, multiple of 8
+};
+static_assert(sizeof(RecordHeader) == 8);
+
+enum class RecordType : u16 {
+    View = 0x01,
+    Time = 0x02,
+    RenderSettings = 0x03,
+    NodeUpsert = 0x10,
+    NodeRemove = 0x11,
+    Transform = 0x12,
+    MeshTopology = 0x20,
+    MeshFrame = 0x21,
+    MaterialSlot = 0x30,
+    Light = 0x40,
+    CameraProps = 0x41,
+    EngineActor = 0x50,
+    Command = 0x60,
+    // UE -> Maya events (response region)
+    TopologyRequest = 0x81,
+    MaterialPicked = 0x82,
+    UeCamera = 0x83,
+    NodeError = 0x84,
+    Log = 0x85,
+    MaterialInfo = 0x86,  // 1.2
+};
+
+enum class UpAxis : u32 { Y = 0, Z = 1 };
+
+// Matrices are row-major with row vectors (p' = p * M), as Maya's MMatrix.
+struct Matrix44d {
+    double m[4][4];
+};
+static_assert(sizeof(Matrix44d) == 128);
+
+struct ViewRecord {
+    static constexpr RecordType kType = RecordType::View;
+    RecordHeader header;
+    u32 width;
+    u32 height;
+    Matrix44d cameraWorld;  // Maya camera world matrix
+    Matrix44d projection;   // Maya projection matrix
+    double nearClip;
+    double farClip;
+    u32 ortho;   // 0 or 1
+    u32 upAxis;  // UpAxis
+};
+static_assert(sizeof(ViewRecord) == 296);
+
+enum TimeFlags : u32 { kTimePlaying = 1u << 0, kTimeScrubbing = 1u << 1 };
+
+struct TimeRecord {
+    static constexpr RecordType kType = RecordType::Time;
+    RecordHeader header;
+    double seconds;
+    double frame;
+    double fps;
+    u32 flags;  // TimeFlags
+    u32 pad;
+};
+static_assert(sizeof(TimeRecord) == 40);
+
+enum class OutputMode : u32 { Lit = 0, Unlit = 1, Normal = 2, Depth = 3 };
+enum RenderFlags : u32 {
+    kRenderFixedExposure = 1u << 0,
+    kRenderCameraCut = 1u << 1,  // drop temporal history (first playblast frame, camera switch)
+};
+
+// Departures from the level's own look, for working in the view. A set bit
+// turns the effect off, so older senders (0) keep the level's settings.
+enum ViewFlags : u32 {
+    kViewNoMotionBlur = 1u << 0,
+    kViewFixedExposure = 1u << 1,  // no auto exposure: fixedEv100 instead
+    kViewNoBloom = 1u << 2,
+    kViewNoLensFlares = 1u << 3,
+    kViewNoVignette = 1u << 4,
+    kViewNoFog = 1u << 5,  // height and volumetric fog
+    kViewNoAmbientOcclusion = 1u << 6,
+    kViewNoFilmGrain = 1u << 7,
+};
+
+struct RenderSettingsRecord {
+    static constexpr RecordType kType = RecordType::RenderSettings;
+    RecordHeader header;
+    float screenPercentage;
+    u32 warmupCount;  // render warm-up: passes at the same time, only the last is read back
+    u32 outputMode;   // OutputMode
+    u32 flags;        // RenderFlags
+    // 1.1
+    u32 engineWarmupCount;  // world ticks at the first playblast frame before it is rendered
+    // 2.1 (padding before): ViewFlags. 0 renders as the level's own settings.
+    u32 viewFlags;
+    float exposureCompensation;  // EV added to the auto exposure bias
+    float fixedEv100;            // exposure with kViewFixedExposure
+};
+static_assert(sizeof(RenderSettingsRecord) == 40);
+inline constexpr u32 kRenderSettingsSize10 = 24;  // protocol 1.0 record, without engineWarmupCount
+
+enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4 };
+
+// 1.4; older senders write 0.
+enum NodeFlags : u32 { kNodeCollision = 1u << 0 };  // Mesh: UE builds collision from it
+
+struct NodeUpsertRecord {
+    static constexpr RecordType kType = RecordType::NodeUpsert;
+    RecordHeader header;
+    u64 id;
+    u64 parentId;  // 0 = root
+    u32 kind;      // NodeKind
+    u32 flags;     // NodeFlags
+    StringRef name;
+    u8 mayaUuid[16];
+};
+static_assert(sizeof(NodeUpsertRecord) == 56);
+
+struct NodeRemoveRecord {
+    static constexpr RecordType kType = RecordType::NodeRemove;
+    RecordHeader header;
+    u64 id;
+};
+static_assert(sizeof(NodeRemoveRecord) == 16);
+
+struct TransformRecord {
+    static constexpr RecordType kType = RecordType::Transform;
+    RecordHeader header;
+    u64 id;
+    Matrix44d world;
+    u32 visible;
+    u32 pad;
+};
+static_assert(sizeof(TransformRecord) == 152);
+
+struct MeshSection {
+    u64 materialSlotId;
+    u32 firstIndex;
+    u32 indexCount;
+};
+static_assert(sizeof(MeshSection) == 16);
+
+struct MeshTopologyRecord {
+    static constexpr RecordType kType = RecordType::MeshTopology;
+    RecordHeader header;
+    u64 id;
+    u64 topologyHash;
+    u32 vertexCount;
+    u32 indexCount;
+    ArrayRef sections;  // MeshSection
+    ArrayRef indices;   // u32 x indexCount, Maya winding
+    ArrayRef uv0;       // float x 2 per vertex
+    ArrayRef uv1;       // float x 2 per vertex, optional
+    ArrayRef colors;    // float x 4 per vertex, optional
+    float bboxMin[3];
+    float bboxMax[3];
+};
+static_assert(sizeof(MeshTopologyRecord) == 96);
+
+enum MeshFrameFlags : u32 {
+    kMeshFrameHasTangents = 1u << 0,
+    kMeshFrameHasIndices = 1u << 1,
+};
+
+// The vertex layout of a mesh stays fixed while its topology hash holds, but
+// the way Maya splits a non-planar polygon into triangles can change with the
+// pose. A frame whose triangles differ from the last ones sent carries the new
+// index array; it has the same length and section ranges as the topology's.
+struct MeshFrameRecord {
+    static constexpr RecordType kType = RecordType::MeshFrame;
+    RecordHeader header;
+    u64 id;
+    u64 topologyHash;
+    u32 vertexCount;
+    u32 flags;           // MeshFrameFlags
+    ArrayRef positions;  // float x 3 per vertex
+    ArrayRef normals;    // float x 3 per vertex
+    ArrayRef tangents;   // float x 4 per vertex, only with kMeshFrameHasTangents
+    ArrayRef indices;    // u32, Maya winding, only with kMeshFrameHasIndices
+};
+static_assert(sizeof(MeshFrameRecord) == 64);
+
+enum class ParamKind : u32 { Scalar = 0, Vector = 1, Texture = 2, Switch = 3 };
+
+// One named value. Scalar uses value[0]; Switch uses value[0] != 0;
+// Texture uses text (a UE asset path).
+struct NamedParam {
+    StringRef name;
+    u32 kind;  // ParamKind
+    u32 pad;
+    float value[4];
+    StringRef text;
+};
+static_assert(sizeof(NamedParam) == 40);
+
+struct MaterialSlotRecord {
+    static constexpr RecordType kType = RecordType::MaterialSlot;
+    RecordHeader header;
+    u64 slotId;
+    StringRef materialPath;  // empty = default material
+    ArrayRef params;         // NamedParam
+    float baseColor[4];
+};
+static_assert(sizeof(MaterialSlotRecord) == 48);
+
+enum class LightType : u32 { Directional = 0, Point = 1, Spot = 2, Area = 3 };
+enum LightFlags : u32 { kLightCastShadow = 1u << 0 };
+
+struct LightRecord {
+    static constexpr RecordType kType = RecordType::Light;
+    RecordHeader header;
+    u64 id;
+    u32 type;   // LightType
+    u32 flags;  // LightFlags
+    float color[3];         // linear
+    float intensity;        // already converted to UE units (lux for Directional, candela otherwise)
+    float innerConeAngle;   // Spot: half angles from the axis, degrees
+    float outerConeAngle;
+    ArrayRef extensions;    // NamedParam: UE light properties set by name
+    // 1.3
+    float areaSize[2];      // Area: full width and height, cm
+};
+static_assert(sizeof(LightRecord) == 64);
+inline constexpr u32 kLightSize12 = 56;  // protocol 1.0-1.2 record, without areaSize
+
+enum CameraFlags : u32 { kCameraDepthOfField = 1u << 0 };
+
+struct CameraPropsRecord {
+    static constexpr RecordType kType = RecordType::CameraProps;
+    RecordHeader header;
+    u64 id;
+    double focalLength;     // mm
+    double filmBackWidth;   // mm
+    double filmBackHeight;  // mm
+    double fStop;
+    double focusDistance;  // cm
+    u32 flags;             // CameraFlags
+    u32 pad;
+};
+static_assert(sizeof(CameraPropsRecord) == 64);
+
+struct EngineActorRecord {
+    static constexpr RecordType kType = RecordType::EngineActor;
+    RecordHeader header;
+    u64 id;
+    StringRef assetPath;
+    ArrayRef props;  // NamedParam
+};
+static_assert(sizeof(EngineActorRecord) == 32);
+
+enum class CommandKind : u32 { BakeToStaticMesh = 0, LoadLevel = 1, PullUeCamera = 2, OpenMaterialPicker = 3 };
+
+struct CommandRecord {
+    static constexpr RecordType kType = RecordType::Command;
+    RecordHeader header;
+    u32 command;  // CommandKind
+    u32 pad;
+    u64 targetId;  // node or slot id, 0 if unused
+    StringRef argument;
+};
+static_assert(sizeof(CommandRecord) == 32);
+
+// ---------------------------------------------------------------------------
+// Response region (created by UE)
+// ---------------------------------------------------------------------------
+
+enum class ColorFormat : u32 { None = 0, BGRA8_sRGB = 1 };
+enum class DepthFormat : u32 { None = 0, R32F_LinearCm = 1 };
+
+inline constexpr u32 kSlotCount = 3;
+inline constexpr u32 kSlotNewFrameBit = 0x80000000u;
+inline constexpr u32 kSlotIndexMask = 0x3u;
+
+// How long UE spent on the frame in a slot, in milliseconds (0 = not known).
+struct SlotTiming {
+    float applyMs;     // applying the requests since the last rendered one (game thread)
+    float renderMs;    // building and submitting the view (game thread)
+    float readbackMs;  // from submit to publish: GPU work, readback wait and copy
+    float copyMs;      // part of readbackMs: copying the read-back pixels into the slot
+};
+static_assert(sizeof(SlotTiming) == 16);
+
+struct ResponseHeader {
+    u32 magic;
+    u32 uePid;
+    u32 width;
+    u32 height;
+    u32 colorFormat;  // ColorFormat
+    u32 depthFormat;  // DepthFormat
+    u32 colorPitch;   // bytes per row
+    u32 depthPitch;
+    u32 slotOffset[kSlotCount];  // color plane; depth plane follows at + colorPitch * height
+    u32 pad0;
+    u64 slotSeq[kSlotCount];  // request seq rendered into each slot
+    u32 readySlot;            // slot index | kSlotNewFrameBit
+    // Event area: eventCount records starting at offset 0 of the area, which
+    // begins at firstEvent. Offsets inside event records are relative to the
+    // area. Events are numbered through the session; the first record in the
+    // area has number firstEventNumber, the next one +1, and so on. UE keeps
+    // them until a request's eventsHandled covers them all.
+    u32 eventCount;
+    u32 firstEvent;  // offset of the event area in the region
+    u32 eventBytes;  // capacity of the event area
+    u64 eventSeq;    // odd while UE rewrites the area, bumped to even after
+    u64 firstEventNumber;
+    SlotTiming slotTiming[kSlotCount];  // written with the slot, before it is published
+    float slotGpuMs[kSlotCount];        // UE's last GPU frame time when the slot was published (0 = unknown)
+    u32 pad1;
+    // 1.6: when slotGpuValue is not 0, the slot's pixels are in shared texture
+    // pair slotGpuPair (control block), complete once UE's fence reaches the
+    // value; the slot's CPU planes are not written.
+    u64 slotGpuValue[kSlotCount];
+    u32 slotGpuPair[kSlotCount];
+    u8 reserved[256 - 204];
+};
+static_assert(sizeof(ResponseHeader) == 256);
+static_assert(offsetof(ResponseHeader, slotTiming) == 104);
+static_assert(offsetof(ResponseHeader, slotSeq) == 48);
+static_assert(offsetof(ResponseHeader, readySlot) == 72);
+static_assert(offsetof(ResponseHeader, eventSeq) == 88);
+static_assert(offsetof(ResponseHeader, firstEventNumber) == 96);
+static_assert(offsetof(ResponseHeader, slotGpuMs) == 152);
+static_assert(offsetof(ResponseHeader, slotGpuValue) == 168);
+
+struct TopologyRequestEvent {
+    static constexpr RecordType kType = RecordType::TopologyRequest;
+    RecordHeader header;
+    u64 id;
+};
+static_assert(sizeof(TopologyRequestEvent) == 16);
+
+struct MaterialPickedEvent {
+    static constexpr RecordType kType = RecordType::MaterialPicked;
+    RecordHeader header;
+    u64 slotId;
+    StringRef materialPath;
+};
+static_assert(sizeof(MaterialPickedEvent) == 24);
+
+struct UeCameraEvent {
+    static constexpr RecordType kType = RecordType::UeCamera;
+    RecordHeader header;
+    Matrix44d cameraWorld;  // already in Maya's convention
+    double horizontalFovRadians;
+};
+static_assert(sizeof(UeCameraEvent) == 144);
+
+enum class MaterialLoad : u32 { Ok = 0, NotFound = 1, NotAMaterial = 2 };
+
+// Sent by UE after it loaded a slot's material: the path it tried, how that
+// went, and the material's parameters with their default values (empty
+// unless the load worked). Added in 1.2; older readers skip it.
+struct MaterialInfoEvent {
+    static constexpr RecordType kType = RecordType::MaterialInfo;
+    RecordHeader header;
+    u64 slotId;
+    u32 result;  // MaterialLoad
+    u32 pad;
+    StringRef materialPath;
+    ArrayRef params;  // NamedParam
+};
+static_assert(sizeof(MaterialInfoEvent) == 40);
+
+struct NodeErrorEvent {
+    static constexpr RecordType kType = RecordType::NodeError;
+    RecordHeader header;
+    u64 id;
+    u32 code;
+    u32 pad;
+    StringRef message;
+};
+static_assert(sizeof(NodeErrorEvent) == 32);
+
+enum class LogLevel : u32 { Info = 0, Warning = 1, Error = 2 };
+
+struct LogEvent {
+    static constexpr RecordType kType = RecordType::Log;
+    RecordHeader header;
+    u32 level;  // LogLevel
+    u32 pad;
+    StringRef message;
+};
+static_assert(sizeof(LogEvent) == 24);
+
+// Byte size of one image slot (color plane followed by depth plane).
+constexpr u32 slotBytes(u32 colorPitch, u32 depthPitch, u32 height) {
+    return alignUp(colorPitch * height + depthPitch * height, 256);
+}
+
+// ---------------------------------------------------------------------------
+// RecordWriter: appends records into a fixed block of memory.
+//
+// Space runs out -> every later call returns null / empty refs, ok() turns
+// false, and requiredBytes() tells how much the full write would have needed,
+// so the caller can grow the region and write again.
+// ---------------------------------------------------------------------------
+
+class RecordWriter {
+public:
+    RecordWriter(void* base, u32 capacity, u32 startOffset)
+        : base_(static_cast<std::byte*>(base)), capacity_(capacity), cursor_(alignUp(startOffset)) {
+        if (cursor_ > capacity_) ok_ = false;
+    }
+
+    template <class T>
+    T* begin() {
+        static_assert(std::is_trivially_copyable_v<T>);
+        static_assert(sizeof(T) % kAlign == 0);
+        recordStart_ = cursor_;
+        T* rec = static_cast<T*>(reserve(sizeof(T)));
+        if (!rec) return nullptr;
+        std::memset(rec, 0, sizeof(T));
+        rec->header.type = static_cast<u16>(T::kType);
+        return rec;
+    }
+
+    // Reserves an array inside the open record. Returns null on overflow or
+    // for count 0 (out is then left empty).
+    template <class E>
+    E* reserveArray(u32 count, ArrayRef& out) {
+        out = {};
+        if (count == 0) return nullptr;
+        padTo(alignof(E) < kAlign ? kAlign : u32(alignof(E)));
+        u64 offset = cursor_;
+        void* p = reserve(u64(sizeof(E)) * count);
+        if (!p) return nullptr;
+        out = {u32(offset), count};
+        return static_cast<E*>(p);
+    }
+
+    template <class E>
+    ArrayRef appendArray(const E* data, u32 count) {
+        ArrayRef ref{};
+        E* dst = reserveArray<E>(count, ref);
+        if (dst) std::memcpy(dst, data, sizeof(E) * count);
+        return ref;
+    }
+
+    // Writes the bytes plus a trailing NUL. An empty string gives {0, 0}.
+    StringRef appendString(std::string_view s) {
+        if (s.empty()) return {};
+        u64 offset = cursor_;
+        auto* p = static_cast<char*>(reserve(u64(s.size()) + 1));
+        if (!p) return {};
+        std::memcpy(p, s.data(), s.size());
+        p[s.size()] = '\0';
+        return {u32(offset), u32(s.size())};
+    }
+
+    // Closes the open record. rec is the pointer begin() returned (may be null).
+    template <class T>
+    void end(T* rec) {
+        padTo(kAlign);
+        if (rec && ok_) {
+            rec->header.size = u32(cursor_ - recordStart_);
+            ++recordCount_;
+        }
+    }
+
+    bool ok() const { return ok_; }
+    // Bytes written so far; after an overflow, the bytes the whole write needs.
+    u32 used() const { return u32(cursor_); }
+    u32 requiredBytes() const { return u32(cursor_); }
+    u32 recordCount() const { return recordCount_; }
+    std::byte* base() const { return base_; }
+
+private:
+    // Advances the cursor even on overflow so requiredBytes() stays accurate.
+    void* reserve(u64 bytes) {
+        u64 start = cursor_;
+        cursor_ += bytes;
+        if (!ok_ || cursor_ > capacity_) {
+            ok_ = false;
+            return nullptr;
+        }
+        return base_ + start;
+    }
+
+    void padTo(u32 a) {
+        u64 aligned = (cursor_ + (a - 1)) & ~u64(a - 1);
+        if (ok_ && aligned <= capacity_) std::memset(base_ + cursor_, 0, size_t(aligned - cursor_));
+        if (aligned > capacity_) ok_ = false;
+        cursor_ = aligned;
+    }
+
+    std::byte* base_;
+    u64 capacity_;
+    u64 cursor_;
+    u64 recordStart_ = 0;
+    u32 recordCount_ = 0;
+    bool ok_ = true;
+};
+
+// Starts a request in a request region. Write records with the returned
+// writer, then call finishRequest.
+inline RecordWriter beginRequest(void* region, u32 capacity) {
+    return RecordWriter(region, capacity, sizeof(RequestHeader));
+}
+
+// Fills the header. Returns false when the writer ran out of space.
+// eventsHandled acknowledges the UE events the client has handled.
+inline bool finishRequest(RecordWriter& w, u64 seq, u32 flags, u64 eventsHandled = 0) {
+    if (!w.ok() || w.used() < sizeof(RequestHeader)) return false;
+    auto* h = reinterpret_cast<RequestHeader*>(w.base());
+    std::memset(h, 0, sizeof(RequestHeader));
+    h->magic = kRequestMagic;
+    h->totalBytes = w.used();
+    h->seq = seq;
+    h->flags = flags;
+    h->recordCount = w.recordCount();
+    h->firstRecord = sizeof(RequestHeader);
+    h->eventsHandled = eventsHandled;
+    return true;
+}
+
+// A NamedParam with its strings as views, for writing and reading lists.
+struct Param {
+    std::string_view name;
+    ParamKind kind = ParamKind::Scalar;
+    float value[4] = {};
+    std::string_view text;
+};
+
+// Writes params as a NamedParam array (with its strings) inside the open
+// record.
+inline ArrayRef appendParams(RecordWriter& w, std::span<const Param> params) {
+    ArrayRef ref{};
+    NamedParam* dst = w.reserveArray<NamedParam>(u32(params.size()), ref);
+    if (!dst) {
+        // Out of space: still count the strings, so requiredBytes() covers them.
+        for (const Param& p : params) {
+            w.appendString(p.name);
+            w.appendString(p.text);
+        }
+        return ref;
+    }
+    const u32 first = ref.offset;
+    for (size_t i = 0; i < params.size(); ++i) {
+        // Strings go after the array; the array stays where it was reserved.
+        StringRef name = w.appendString(params[i].name);
+        StringRef text = w.appendString(params[i].text);
+        if (!w.ok()) continue;  // keep counting the rest for requiredBytes()
+        auto* p = reinterpret_cast<NamedParam*>(w.base() + first) + i;
+        std::memset(p, 0, sizeof(NamedParam));
+        p->name = name;
+        p->kind = u32(params[i].kind);
+        std::memcpy(p->value, params[i].value, sizeof p->value);
+        p->text = text;
+    }
+    return w.ok() ? ref : ArrayRef{};
+}
+
+// ---------------------------------------------------------------------------
+// RecordReader: walks records in a block and resolves references, never
+// reading past the block.
+// ---------------------------------------------------------------------------
+
+struct RecordView {
+    RecordType type;
+    u16 flags;
+    u32 offset;  // from the block start
+    u32 size;
+    const std::byte* data;
+
+    template <class T>
+    const T* as() const {
+        if (type != T::kType || size < sizeof(T)) return nullptr;
+        return reinterpret_cast<const T*>(data);
+    }
+};
+
+// Reads a RenderSettings record of any 1.x size into out; fields the sender's
+// version did not have are 0. Returns false for another record type or a
+// record shorter than the 1.0 layout.
+inline bool readRenderSettings(const RecordView& rv, RenderSettingsRecord& out) {
+    if (rv.type != RecordType::RenderSettings || rv.size < kRenderSettingsSize10) return false;
+    out = RenderSettingsRecord{};
+    std::memcpy(&out, rv.data, rv.size < sizeof(out) ? rv.size : sizeof(out));
+    return true;
+}
+
+// Reads a Light record of any 1.x size into out; fields the sender's version
+// did not have are 0. The record's fixed part ends where its extension list
+// starts (the list and its strings are its only data), or at its end when
+// the list is empty. Returns false for another record type, a fixed part
+// shorter than the 1.0 layout or a list that starts outside the record.
+inline bool readLight(const RecordView& rv, LightRecord& out) {
+    if (rv.type != RecordType::Light || rv.size < kLightSize12) return false;
+    ArrayRef ext;
+    std::memcpy(&ext, rv.data + offsetof(LightRecord, extensions), sizeof ext);
+    u64 fixed = rv.size;
+    if (ext.count != 0) {
+        if (ext.offset < u64(rv.offset) + kLightSize12 || ext.offset > u64(rv.offset) + rv.size) return false;
+        fixed = ext.offset - rv.offset;
+    }
+    out = LightRecord{};
+    std::memcpy(&out, rv.data, fixed < sizeof(out) ? size_t(fixed) : sizeof(out));
+    return true;
+}
+
+class RecordReader {
+public:
+    // block/blockBytes: the whole region (offsets are relative to it).
+    // first/count: where the records start and how many there are.
+    RecordReader(const void* block, u32 blockBytes, u32 first, u32 count)
+        : base_(static_cast<const std::byte*>(block)), bytes_(blockBytes), cursor_(first), remaining_(count) {}
+
+    // Returns false at the end or on a malformed record (then error() is true).
+    bool next(RecordView& out) {
+        if (error_ || remaining_ == 0) return false;
+        if (cursor_ % kAlign != 0 || u64(cursor_) + sizeof(RecordHeader) > bytes_) return fail();
+        RecordHeader h;
+        std::memcpy(&h, base_ + cursor_, sizeof h);
+        if (h.size < sizeof(RecordHeader) || h.size % kAlign != 0 || u64(cursor_) + h.size > bytes_) return fail();
+        out = {static_cast<RecordType>(h.type), h.flags, cursor_, h.size, base_ + cursor_};
+        cursor_ += h.size;
+        --remaining_;
+        return true;
+    }
+
+    bool error() const { return error_; }
+
+    template <class E>
+    std::span<const E> array(ArrayRef ref) const {
+        if (ref.count == 0) return {};
+        u64 end = u64(ref.offset) + u64(ref.count) * sizeof(E);
+        if (ref.offset == 0 || end > bytes_ || ref.offset % alignof(E) != 0) return {};
+        return {reinterpret_cast<const E*>(base_ + ref.offset), ref.count};
+    }
+
+    // Returns false for a reference outside the block.
+    bool string(StringRef ref, std::string_view& out) const {
+        out = {};
+        if (ref.byteLength == 0) return ref.offset == 0 || ref.offset < bytes_;
+        if (ref.offset == 0 || u64(ref.offset) + ref.byteLength > bytes_) return false;
+        out = {reinterpret_cast<const char*>(base_ + ref.offset), ref.byteLength};
+        return true;
+    }
+
+private:
+    bool fail() {
+        error_ = true;
+        return false;
+    }
+
+    const std::byte* base_;
+    u32 bytes_;
+    u32 cursor_;
+    u32 remaining_;
+    bool error_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// Mesh record checks, shared by every receiver. A record passes when each of
+// its arrays lies inside the record itself, the counts agree with each other
+// and every index points at a vertex.
+// ---------------------------------------------------------------------------
+
+template <class E>
+inline bool arrayInRecord(const RecordReader& rd, const RecordView& rv, ArrayRef ref, u64 expectedCount) {
+    if (ref.count != expectedCount) return false;
+    if (expectedCount == 0) return true;
+    const u64 begin = ref.offset, end = begin + u64(ref.count) * sizeof(E);
+    if (begin < u64(rv.offset) + sizeof(RecordHeader) || end > u64(rv.offset) + rv.size) return false;
+    return !rd.array<E>(ref).empty();
+}
+
+inline bool indicesBelow(std::span<const u32> indices, u32 vertexCount) {
+    for (u32 i : indices)
+        if (i >= vertexCount) return false;
+    return true;
+}
+
+inline bool validMeshTopology(const RecordReader& rd, const RecordView& rv) {
+    const auto* t = rv.as<MeshTopologyRecord>();
+    if (!t || t->indexCount % 3 != 0 || t->sections.count == 0) return false;
+    const u64 v = t->vertexCount;
+    if (!arrayInRecord<u32>(rd, rv, t->indices, t->indexCount) ||
+        !arrayInRecord<MeshSection>(rd, rv, t->sections, t->sections.count) ||
+        !arrayInRecord<float>(rd, rv, t->uv0, v * 2) ||
+        !arrayInRecord<float>(rd, rv, t->uv1, t->uv1.count ? v * 2 : 0) ||
+        !arrayInRecord<float>(rd, rv, t->colors, t->colors.count ? v * 4 : 0))
+        return false;
+    for (const MeshSection& s : rd.array<MeshSection>(t->sections))
+        if (s.firstIndex % 3 != 0 || s.indexCount % 3 != 0 || u64(s.firstIndex) + s.indexCount > t->indexCount)
+            return false;
+    return indicesBelow(rd.array<u32>(t->indices), t->vertexCount);
+}
+
+// topologyIndexCount: the index count of the topology the receiver holds for
+// this mesh (a frame's own index array must have the same length).
+inline bool validMeshFrame(const RecordReader& rd, const RecordView& rv, u32 topologyIndexCount) {
+    const auto* f = rv.as<MeshFrameRecord>();
+    if (!f) return false;
+    const u64 v = f->vertexCount;
+    const bool tangents = (f->flags & kMeshFrameHasTangents) != 0;
+    const bool indices = (f->flags & kMeshFrameHasIndices) != 0;
+    if (!arrayInRecord<float>(rd, rv, f->positions, v * 3) || !arrayInRecord<float>(rd, rv, f->normals, v * 3) ||
+        !arrayInRecord<float>(rd, rv, f->tangents, tangents ? v * 4 : 0) ||
+        !arrayInRecord<u32>(rd, rv, f->indices, indices ? topologyIndexCount : 0))
+        return false;
+    return !indices || indicesBelow(rd.array<u32>(f->indices), f->vertexCount);
+}
+
+// A string lies inside the record (or is empty).
+inline bool stringInRecord(const RecordReader& rd, const RecordView& rv, StringRef ref) {
+    if (ref.byteLength == 0) return true;
+    const u64 begin = ref.offset, end = begin + ref.byteLength;
+    std::string_view s;
+    return begin >= u64(rv.offset) + sizeof(RecordHeader) && end <= u64(rv.offset) + rv.size && rd.string(ref, s);
+}
+
+// Checks a record's NamedParam list (array and strings inside the record,
+// known kinds, every name set), then calls each(const Param&) per entry.
+// Returns false, without calling each, when a check fails.
+template <class F>
+inline bool readParams(const RecordReader& rd, const RecordView& rv, ArrayRef ref, F&& each) {
+    if (!arrayInRecord<NamedParam>(rd, rv, ref, ref.count)) return false;
+    std::span<const NamedParam> list = rd.array<NamedParam>(ref);
+    for (const NamedParam& p : list)
+        if (p.kind > u32(ParamKind::Switch) || p.name.byteLength == 0 || !stringInRecord(rd, rv, p.name) ||
+            !stringInRecord(rd, rv, p.text))
+            return false;
+    for (const NamedParam& p : list) {
+        Param out;
+        rd.string(p.name, out.name);
+        rd.string(p.text, out.text);
+        out.kind = ParamKind(p.kind);
+        std::memcpy(out.value, p.value, sizeof out.value);
+        each(static_cast<const Param&>(out));
+    }
+    return true;
+}
+
+inline bool validMaterialSlot(const RecordReader& rd, const RecordView& rv) {
+    const auto* s = rv.as<MaterialSlotRecord>();
+    return s && stringInRecord(rd, rv, s->materialPath) && readParams(rd, rv, s->params, [](const Param&) {});
+}
+
+inline bool validMaterialInfo(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<MaterialInfoEvent>();
+    return e && e->result <= u32(MaterialLoad::NotAMaterial) && stringInRecord(rd, rv, e->materialPath) &&
+           readParams(rd, rv, e->params, [](const Param&) {});
+}
+
+// A Light passes when its type is known, its numbers are finite (intensity
+// and sizes not negative) and its extension list passes readParams.
+inline bool validLight(const RecordReader& rd, const RecordView& rv) {
+    LightRecord l;
+    if (!readLight(rv, l) || l.type > u32(LightType::Area)) return false;
+    const float values[] = {l.color[0], l.color[1], l.color[2], l.intensity, l.innerConeAngle, l.outerConeAngle,
+                            l.areaSize[0], l.areaSize[1]};
+    for (float v : values)
+        if (!std::isfinite(v)) return false;
+    if (l.intensity < 0.0f || l.areaSize[0] < 0.0f || l.areaSize[1] < 0.0f) return false;
+    return readParams(rd, rv, l.extensions, [](const Param&) {});
+}
+
+// Validates a request header against the bytes actually available and
+// returns a reader for its records. valid is false on a bad header.
+inline RecordReader readRequest(const void* block, u32 availableBytes, const RequestHeader*& header, bool& valid) {
+    header = nullptr;
+    valid = false;
+    if (availableBytes < sizeof(RequestHeader)) return RecordReader(block, 0, 0, 0);
+    header = static_cast<const RequestHeader*>(block);
+    if (header->magic != kRequestMagic || header->totalBytes < sizeof(RequestHeader) ||
+        header->totalBytes > availableBytes || header->firstRecord < sizeof(RequestHeader)) {
+        return RecordReader(block, 0, 0, 0);
+    }
+    valid = true;
+    return RecordReader(block, header->totalBytes, header->firstRecord, header->recordCount);
+}
+
+}  // namespace luv::protocol

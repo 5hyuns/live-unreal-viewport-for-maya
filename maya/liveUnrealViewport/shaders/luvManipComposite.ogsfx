@@ -1,0 +1,78 @@
+// luvManipComposite.ogsfx (OpenGL Core Profile) - same as luvManipComposite.fx.
+
+uniform mat4 gWVPXf : WorldViewProjection;
+
+uniform texture2D gManipColor;
+uniform sampler2D gManipColorSampler = sampler_state { Texture = <gManipColor>; };
+uniform texture2D gManipDepth;
+uniform sampler2D gManipDepthSampler = sampler_state { Texture = <gManipDepth>; };
+uniform texture2D gUeDepthTex;
+uniform sampler2D gUeDepthSampler = sampler_state { Texture = <gUeDepthTex>; };
+
+uniform bool gTestUeDepth = false;
+uniform vec4 gProjZ;
+uniform vec2 gDepthRemap;
+
+attribute VS_INPUT
+{
+    vec4 Pos : POSITION;
+    vec3 UV : TEXCOORD0;
+}
+
+attribute VS_TO_PS
+{
+    vec2 VSUV : TEXCOORD0;
+}
+
+attribute pixelOut
+{
+    vec4 colorOut : COLOR0;
+}
+
+GLSLShader VS_Luv
+{
+    void main()
+    {
+        gl_Position = gWVPXf * Pos;
+        VSUV = UV.xy;
+    }
+}
+
+GLSLShader PS_Luv
+{
+    void main()
+    {
+        // Render targets keep OpenGL's bottom-up rows, unlike the uploaded UE
+        // textures, so only the manipulator fetch is flipped.
+        vec2 size = vec2(textureSize(gManipColorSampler, 0));
+        ivec2 texel = ivec2(min(vec2(VSUV.x, 1.0 - VSUV.y) * size, size - 1.0));
+        float manipZ = texelFetch(gManipDepthSampler, texel, 0).r;
+        if (manipZ >= 1.0)
+            discard;  // no manipulator here
+
+        if (gTestUeDepth)
+        {
+            vec2 ueSize = vec2(textureSize(gUeDepthSampler, 0));
+            ivec2 ueTexel = ivec2(min(VSUV * ueSize, ueSize - 1.0));
+            float d = texelFetch(gUeDepthSampler, ueTexel, 0).r;
+            if (d < 1.0e30)
+            {
+                float clipZ = -d * gProjZ.x + gProjZ.y;
+                float clipW = -d * gProjZ.z + gProjZ.w;
+                float ueZ = clamp((clipZ / clipW) * gDepthRemap.x + gDepthRemap.y, 0.0, 1.0);
+                if (ueZ < manipZ)
+                    discard;  // UE geometry in front
+            }
+        }
+        colorOut = vec4(texelFetch(gManipColorSampler, texel, 0).rgb, 1.0);
+    }
+}
+
+technique Main
+{
+    pass p0
+    {
+        VertexShader (in VS_INPUT, out VS_TO_PS) = VS_Luv;
+        PixelShader (in VS_TO_PS, out pixelOut) = PS_Luv;
+    }
+}

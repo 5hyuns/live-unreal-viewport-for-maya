@@ -1,0 +1,102 @@
+#include "Framework/Docking/TabManager.h"
+#include "LuvIpcInclude.h"
+#include "LuvLog.h"
+#include "LuvSession.h"
+#include "Modules/ModuleManager.h"
+#include "Widgets/Docking/SDockTab.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
+#include "WorkspaceMenuStructure.h"
+#include "WorkspaceMenuStructureModule.h"
+
+DEFINE_LOG_CATEGORY(LogLiveUnrealViewport);
+
+#define LOCTEXT_NAMESPACE "LiveUnrealViewport"
+
+namespace
+{
+const FName StatusTabId(TEXT("LiveUnrealViewportStatus"));
+}
+
+class FLiveUnrealViewportEditorModule : public IModuleInterface
+{
+public:
+	virtual void StartupModule() override
+	{
+		UE_LOG(LogLiveUnrealViewport, Log, TEXT("Live Unreal Viewport loaded (protocol %u.%u)"),
+			unsigned(luv::protocol::kVersionMajor), unsigned(luv::protocol::kVersionMinor));
+
+		Session = MakeUnique<FLuvSession>();
+		Session->Start();
+
+		FGlobalTabmanager::Get()
+			->RegisterNomadTabSpawner(StatusTabId,
+				FOnSpawnTab::CreateRaw(this, &FLiveUnrealViewportEditorModule::SpawnStatusTab))
+			.SetDisplayName(LOCTEXT("TabTitle", "Live Unreal Viewport"))
+			.SetTooltipText(LOCTEXT("TabTooltip", "Connection to Maya and frame timings."))
+			.SetGroup(WorkspaceMenu::GetMenuStructure().GetToolsCategory());
+	}
+
+	virtual void ShutdownModule() override
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(StatusTabId);
+		}
+		if (Session)
+		{
+			Session->Stop();
+			Session.Reset();
+		}
+	}
+
+private:
+	TSharedRef<SDockTab> SpawnStatusTab(const FSpawnTabArgs& Args)
+	{
+		return SNew(SDockTab)
+			.TabRole(ETabRole::NomadTab)
+			[
+				SNew(SBorder)
+				.Padding(8.0f)
+				[
+					SNew(STextBlock)
+					.Text_Raw(this, &FLiveUnrealViewportEditorModule::GetStatusText)
+				]
+			];
+	}
+
+	FText GetStatusText() const
+	{
+		if (!Session || !Session->GetStatus().bStarted)
+		{
+			return LOCTEXT("NotStarted",
+				"Session not started; see the Output Log.");
+		}
+		const FLuvSessionStatus& S = Session->GetStatus();
+		FString Text = S.bConnected
+			? FString::Printf(TEXT("Connected to Maya (pid %u)\n"), S.MayaPid)
+			: FString(TEXT("Waiting for Maya\n"));
+		Text += FString::Printf(TEXT("This editor: process id %u\n"), unsigned(luv::ipc::currentPid()));
+		Text += FString::Printf(TEXT("Requests handled: %llu (last seq %llu)\n"),
+			(unsigned long long)S.RequestsHandled, (unsigned long long)S.LastSeq);
+		Text += FString::Printf(TEXT("Image: %u x %u\n"), S.Width, S.Height);
+		Text += FString::Printf(TEXT("Maya nodes: %d\n"), S.NodeCount);
+		Text += FString::Printf(TEXT("Apply: %.2f ms   Render: %.2f ms\n"), S.LastApplyMs, S.LastRenderMs);
+		if (S.bThrottleOverrideActive)
+		{
+			Text += TEXT("Background throttling is off while Maya is connected.\n");
+		}
+		if (S.WorldAdvanceMode != 0)
+		{
+			Text += FString::Printf(TEXT("World kept advancing (mode %d, luv.WorldAdvance).\n"), S.WorldAdvanceMode);
+		}
+		return FText::FromString(Text);
+	}
+
+	TUniquePtr<FLuvSession> Session;
+};
+
+#undef LOCTEXT_NAMESPACE
+
+IMPLEMENT_MODULE(FLiveUnrealViewportEditorModule, LiveUnrealViewportEditor)

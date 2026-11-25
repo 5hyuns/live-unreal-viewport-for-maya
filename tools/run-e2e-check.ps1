@@ -1,0 +1,72 @@
+# Runs a check against the real UE editor: starts the editor without a window
+# on a test level, waits for its session, then runs a script from
+# maya/liveUnrealViewport/tests/gui/ in interactive Maya.
+#   tools/run-e2e-check.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore] [-Config Release]
+#                           [-Script e2e_check.py] [-Level /Game/LuvTests/L_AxisTest]
+#                           [-UeArgs '-ExecCmds="r.AntiAliasingMethod 0"'] [-Tag name]
+# -UseModule loads the plugin from the Maya module in dist/maya instead of the build tree.
+# -UeArgs adds arguments to the editor's command line; -Tag is appended to the
+# output folder name.
+# Results go to build/e2e-check/<device>/ for e2e_check.py, otherwise to
+# build/e2e-check/<script name>-<device>/. Analyze the alignment check with
+#   python maya/liveUnrealViewport/tests/gui/analyze_e2e.py build/e2e-check/<device>
+# and the deformed-character check (-Script deform_check.py -Level /Game/LuvTests/L_MeshTest) with
+#   python maya/liveUnrealViewport/tests/gui/analyze_deform.py build/e2e-check/deform_check-<device>
+param(
+  [string]$Device = 'VirtualDeviceDx11',
+  [string]$Script = 'e2e_check.py',
+  [string]$Level = '/Game/LuvTests/L_AxisTest',
+  [string]$Config = 'Release',
+  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [string]$UnrealLocation = 'C:\Program Files\Epic Games\UE_5.4',
+  [string]$UeArgs = '',
+  [string]$Tag = '',
+  # Load the plugin from the Maya module in dist/maya (tools/package.ps1 or
+  # cmake --install) instead of the build tree.
+  [switch]$UseModule
+)
+$repo = Split-Path -Parent $PSScriptRoot
+$name = [IO.Path]::GetFileNameWithoutExtension($Script)
+$out = if ($name -eq 'e2e_check') { Join-Path $repo "build\e2e-check\$Device" } else { Join-Path $repo "build\e2e-check\$name-$Device" }
+if ($Tag) { $out = "$out-$Tag" }
+New-Item -ItemType Directory -Force $out | Out-Null
+Get-ChildItem $out -Recurse -File | Remove-Item
+
+$uproject = Join-Path $repo 'ue\LiveUnrealViewportHost\LiveUnrealViewportHost.uproject'
+$ueLog = Join-Path $out 'ue.log'
+$ue = Start-Process -FilePath (Join-Path $UnrealLocation 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe') `
+  -ArgumentList (@("`"$uproject`"", $Level, '-RenderOffscreen', '-unattended', '-nosplash', "-abslog=`"$ueLog`"") + $(if ($UeArgs) { @($UeArgs) } else { @() })) `
+  -PassThru -WindowStyle Hidden
+try {
+  $deadline = (Get-Date).AddMinutes(10)
+  while (-not ((Test-Path $ueLog) -and (Select-String -Path $ueLog -Pattern 'Session ready' -Quiet))) {
+    if ($ue.HasExited) { throw "UE exited before its session was ready (see $ueLog)" }
+    if ((Get-Date) -gt $deadline) { throw "UE session not ready within 10 minutes (see $ueLog)" }
+    Start-Sleep -Seconds 2
+  }
+
+  if ($UseModule) {
+    $env:MAYA_MODULE_PATH = Join-Path $repo 'dist\maya'
+    $env:LUV_PLUGIN_PATH = 'liveUnrealViewport'  # found through the module
+  } else {
+    Remove-Item Env:MAYA_MODULE_PATH -ErrorAction SilentlyContinue
+    $env:LUV_PLUGIN_PATH = Join-Path $repo "build\maya\liveUnrealViewport\$Config\liveUnrealViewport.mll"
+  }
+  $env:LUV_GUI_OUT = $out
+  $env:LUV_EDITOR_PID = "$($ue.Id)"  # other editors may be running
+  $env:LUV_GUI_SCRIPT = Join-Path $repo "maya\liveUnrealViewport\tests\gui\$Script"
+  Remove-Item Env:LUV_IPC_SUFFIX -ErrorAction SilentlyContinue
+  $env:MAYA_VP2_DEVICE_OVERRIDE = $Device
+  $env:MAYA_NO_HOME = '1'
+  $env:MAYA_DISABLE_CIP = '1'
+  $env:MAYA_DISABLE_CER = '1'
+  $env:MAYA_DISABLE_ADP = '1'
+  $mel = Join-Path $repo 'maya\liveUnrealViewport\tests\gui\run_gui_script.mel'
+  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $out 'maya.log')`"") -PassThru
+  if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; Write-Output 'Maya did not finish within 10 minutes' }
+}
+finally {
+  Stop-Process -Id $ue.Id -Force -ErrorAction SilentlyContinue
+}
+$resultFile = Join-Path $out 'result.json'
+if (Test-Path $resultFile) { Get-Content $resultFile -TotalCount 12 } else { Write-Output 'no result.json' }

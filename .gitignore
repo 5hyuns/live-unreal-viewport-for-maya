@@ -1,0 +1,39 @@
+# Only the program, its tests, tools and the user guide are tracked.
+# Everything else at the top level stays local.
+/*
+!/.gitignore
+!/CMakeLists.txt
+!/LICENSE
+!/README.md
+!/docs/
+!/maya/
+!/shared/
+!/third_party/
+!/tools/
+!/ue/
+
+docs/*
+!docs/user-guide.md
+
+# Build output
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+*.mll
+*.pdb
+*.sln
+.vs/
+.vscode/
+.idea/
+
+# Assets the plug-in writes into the host project (static mesh bakes)
+ue/LiveUnrealViewportHost/Content/LiveUnrealViewport/
+
+# Caches
+__pycache__/
+*.pyc
+
+# Hidden files and folders below the top level
+.*
+!.gitignore

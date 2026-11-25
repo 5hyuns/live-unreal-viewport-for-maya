@@ -1,0 +1,299 @@
+#include "LuvMaterialSlots.h"
+
+#include "Engine/Texture.h"
+#include "LuvLog.h"
+#include "MaterialDomain.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/PackageName.h"
+#include "StaticParameterSet.h"
+#include "UObject/Package.h"
+
+using luv::protocol::MaterialLoad;
+using luv::protocol::ParamKind;
+
+namespace
+{
+// Loads an asset without the engine's own warnings for a missing one.
+UObject* LoadQuietly(const FString& Path)
+{
+	const FString PackageName = FPackageName::ObjectPathToPackageName(Path);
+	if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
+	{
+		return nullptr;
+	}
+	return StaticLoadObject(UObject::StaticClass(), nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+// The material's own parameters (not those of material layers) with their
+// default values, sorted by name.
+void GatherParams(UMaterialInterface* Material, TArray<FLuvParam>& Out, TMap<FName, ParamKind>& Known)
+{
+	TArray<FMaterialParameterInfo> Infos;
+	TArray<FGuid> Ids;
+	auto Add = [&](const FMaterialParameterInfo& Info, ParamKind Kind) -> FLuvParam*
+	{
+		if (Info.Association != EMaterialParameterAssociation::GlobalParameter)
+		{
+			return nullptr;
+		}
+		Known.Add(Info.Name, Kind);
+		FLuvParam& P = Out.AddDefaulted_GetRef();
+		P.Name = Info.Name;
+		P.Kind = Kind;
+		return &P;
+	};
+
+	Material->GetAllScalarParameterInfo(Infos, Ids);
+	for (const FMaterialParameterInfo& Info : Infos)
+	{
+		float V = 0.0f;
+		if (FLuvParam* P = Add(Info, ParamKind::Scalar); P && Material->GetScalarParameterDefaultValue(Info, V))
+		{
+			P->Value = FLinearColor(V, 0, 0, 0);
+		}
+	}
+	Material->GetAllVectorParameterInfo(Infos, Ids);
+	for (const FMaterialParameterInfo& Info : Infos)
+	{
+		FLinearColor V;
+		if (FLuvParam* P = Add(Info, ParamKind::Vector); P && Material->GetVectorParameterDefaultValue(Info, V))
+		{
+			P->Value = V;
+		}
+	}
+	Material->GetAllTextureParameterInfo(Infos, Ids);
+	for (const FMaterialParameterInfo& Info : Infos)
+	{
+		UTexture* V = nullptr;
+		if (FLuvParam* P = Add(Info, ParamKind::Texture); P && Material->GetTextureParameterDefaultValue(Info, V) && V)
+		{
+			P->Text = V->GetPathName();
+		}
+	}
+#if WITH_EDITORONLY_DATA
+	Material->GetAllStaticSwitchParameterInfo(Infos, Ids);
+	for (const FMaterialParameterInfo& Info : Infos)
+	{
+		bool bV = false;
+		FGuid Guid;
+		if (FLuvParam* P = Add(Info, ParamKind::Switch); P && Material->GetStaticSwitchParameterDefaultValue(Info, bV, Guid))
+		{
+			P->Value = FLinearColor(bV ? 1.0f : 0.0f, 0, 0, 0);
+		}
+	}
+#endif
+	Out.Sort([](const FLuvParam& A, const FLuvParam& B) { return A.Name.LexicalLess(B.Name); });
+}
+
+const TCHAR* KindName(ParamKind Kind)
+{
+	switch (Kind)
+	{
+	case ParamKind::Scalar: return TEXT("scalar");
+	case ParamKind::Vector: return TEXT("vector");
+	case ParamKind::Texture: return TEXT("texture");
+	default: return TEXT("switch");
+	}
+}
+}  // namespace
+
+UMaterialInterface* FLuvMaterialSlots::DefaultMaterial()
+{
+	if (!LoadedDefault)
+	{
+		LoadedDefault = LoadObject<UMaterialInterface>(nullptr, TEXT("/LiveUnrealViewport/M_LuvDefault.M_LuvDefault"));
+		if (!LoadedDefault)
+		{
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("M_LuvDefault is missing from the plugin content; using the engine's default material."));
+			LoadedDefault = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+	}
+	return LoadedDefault;
+}
+
+void FLuvMaterialSlots::Load(uint64 SlotId, FSlot& Slot, const FString& Path)
+{
+	Slot.Path = Path;
+	Slot.bLoaded = true;
+	Slot.Known.Reset();
+	Slot.Switches.Reset();
+	Slot.SwitchInstance = nullptr;
+	Slot.Instance = nullptr;
+	Slot.Warned.Reset();
+	Slot.bDefault = true;
+	Slot.Base = DefaultMaterial();
+	if (Path.IsEmpty())
+	{
+		return;
+	}
+
+	FLuvMaterialInfo& Info = Infos.AddDefaulted_GetRef();
+	Info.SlotId = SlotId;
+	Info.Path = Path;
+	UObject* Loaded = LoadQuietly(Path);
+	UMaterialInterface* Material = Cast<UMaterialInterface>(Loaded);
+	if (!Material)
+	{
+		Info.Result = Loaded ? MaterialLoad::NotAMaterial : MaterialLoad::NotFound;
+		FLuvSlotProblem& P = Problems.AddDefaulted_GetRef();
+		P.SlotId = SlotId;
+		P.bError = true;
+		P.Code = Loaded ? 2u : 1u;
+		P.Message = Loaded ? FString::Printf(TEXT("'%s' is not a material; the default material is used."), *Path)
+						   : FString::Printf(TEXT("Material '%s' not found; the default material is used."), *Path);
+		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Slot %llu: %s"), (unsigned long long)SlotId, *P.Message);
+		return;
+	}
+	Slot.bDefault = false;
+	Slot.Base = Material;
+	GatherParams(Material, Info.Params, Slot.Known);
+}
+
+void FLuvMaterialSlots::Warn(uint64 SlotId, FSlot& Slot, const FString& Message)
+{
+	if (Slot.Warned.Contains(Message))
+	{
+		return;
+	}
+	Slot.Warned.Add(Message);
+	FLuvSlotProblem& P = Problems.AddDefaulted_GetRef();
+	P.SlotId = SlotId;
+	P.Message = Message;
+	UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Slot %llu: %s"), (unsigned long long)SlotId, *Message);
+}
+
+void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<FLuvParam>& Params, const FLinearColor& BaseColor)
+{
+	FSlot& Slot = Slots.FindOrAdd(SlotId);
+	if (!Slot.bLoaded || Slot.Path != Path)
+	{
+		Load(SlotId, Slot, Path);
+	}
+
+	// Sort the list into what the material has; anything else is a warning.
+	TArray<const FLuvParam*> Values;
+	TArray<TPair<FName, bool>> Switches;
+	if (!Slot.bDefault)
+	{
+		for (const FLuvParam& P : Params)
+		{
+			const ParamKind* Kind = Slot.Known.Find(P.Name);
+			if (!Kind || *Kind != P.Kind)
+			{
+				Warn(SlotId, Slot, Kind ? FString::Printf(TEXT("parameter '%s' of '%s' is a %s, not a %s; ignored."), *P.Name.ToString(),
+											  *Slot.Path, KindName(*Kind), KindName(P.Kind))
+										: FString::Printf(TEXT("'%s' has no parameter '%s'; ignored."), *Slot.Path, *P.Name.ToString()));
+				continue;
+			}
+			if (P.Kind == ParamKind::Switch)
+			{
+				Switches.Emplace(P.Name, P.Value.R != 0.0f);
+			}
+			else
+			{
+				Values.Add(&P);
+			}
+		}
+		Switches.Sort([](const TPair<FName, bool>& A, const TPair<FName, bool>& B) { return A.Key.LexicalLess(B.Key); });
+	}
+
+	// Static switches need a constant instance with its own shader
+	// permutation; it is rebuilt only when a switch value changes.
+	if (Switches != Slot.Switches)
+	{
+		Slot.Switches = Switches;
+		Slot.SwitchInstance = nullptr;
+		if (Switches.Num() > 0)
+		{
+			UMaterialInstanceConstant* Constant = NewObject<UMaterialInstanceConstant>(GetTransientPackage(), NAME_None, RF_Transient);
+			Constant->SetParentEditorOnly(Slot.Base);
+			FStaticParameterSet Set;
+			for (const TPair<FName, bool>& S : Switches)
+			{
+				Set.StaticSwitchParameters.Add(FStaticSwitchParameter(FMaterialParameterInfo(S.Key), S.Value, true, FGuid()));
+			}
+			Constant->UpdateStaticPermutation(Set);
+			Slot.SwitchInstance = Constant;
+			++Slot.Builds;
+		}
+	}
+
+	UMaterialInterface* Parent = Slot.SwitchInstance ? static_cast<UMaterialInterface*>(Slot.SwitchInstance) : Slot.Base.Get();
+	if (!Slot.Instance || Slot.Instance->Parent != Parent)
+	{
+		Slot.Instance = UMaterialInstanceDynamic::Create(Parent, GetTransientPackage());
+	}
+	UMaterialInstanceDynamic* Instance = Slot.Instance;
+	Instance->ClearParameterValues();
+	if (Slot.bDefault)
+	{
+		Instance->SetVectorParameterValue(TEXT("BaseColor"), BaseColor);
+		return;
+	}
+	for (const FLuvParam* P : Values)
+	{
+		switch (P->Kind)
+		{
+		case ParamKind::Scalar:
+			Instance->SetScalarParameterValue(P->Name, P->Value.R);
+			break;
+		case ParamKind::Vector:
+			Instance->SetVectorParameterValue(P->Name, P->Value);
+			break;
+		case ParamKind::Texture:
+			if (UTexture* Texture = Cast<UTexture>(LoadQuietly(P->Text)))
+			{
+				Instance->SetTextureParameterValue(P->Name, Texture);
+			}
+			else
+			{
+				Warn(SlotId, Slot, FString::Printf(TEXT("texture '%s' for parameter '%s' not found; ignored."), *P->Text, *P->Name.ToString()));
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+UMaterialInterface* FLuvMaterialSlots::Find(uint64 SlotId) const
+{
+	const FSlot* Slot = Slots.Find(SlotId);
+	return Slot ? Slot->Instance.Get() : nullptr;
+}
+
+void FLuvMaterialSlots::Clear()
+{
+	Slots.Empty();
+	Infos.Empty();
+	Problems.Empty();
+}
+
+TArray<FLuvMaterialInfo> FLuvMaterialSlots::TakeInfos()
+{
+	return MoveTemp(Infos);
+}
+
+TArray<FLuvSlotProblem> FLuvMaterialSlots::TakeProblems()
+{
+	return MoveTemp(Problems);
+}
+
+int32 FLuvMaterialSlots::PermutationBuilds(uint64 SlotId) const
+{
+	const FSlot* Slot = Slots.Find(SlotId);
+	return Slot ? Slot->Builds : 0;
+}
+
+void FLuvMaterialSlots::AddReferencedObjects(FReferenceCollector& Collector)
+{
+	for (TPair<uint64, FSlot>& Pair : Slots)
+	{
+		Collector.AddReferencedObject(Pair.Value.Base);
+		Collector.AddReferencedObject(Pair.Value.SwitchInstance);
+		Collector.AddReferencedObject(Pair.Value.Instance);
+	}
+	Collector.AddReferencedObject(LoadedDefault);
+}

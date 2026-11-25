@@ -1,0 +1,367 @@
+#include <atomic>
+#include <chrono>
+#include <thread>
+
+#include "LuvToolsCommon.h"
+#include "doctest.h"
+
+using namespace luv;
+using namespace luv::protocol;
+using Clock = std::chrono::steady_clock;
+
+TEST_CASE("ipc: client connects; a second client is refused") {
+    std::wstring sfx = tools::uniqueSuffix(L"Lock");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+
+    ipc::ClientSession first;
+    REQUIRE(first.connect(sfx) == ipc::ConnectResult::Ok);
+    CHECK(server.control()->mayaPid == ipc::currentPid());
+
+    // The lock is a mutex, which is recursive per thread, so the second
+    // client has to live on another thread.
+    ipc::ConnectResult second = ipc::ConnectResult::Ok;
+    std::thread([&] {
+        ipc::ClientSession c;
+        second = c.connect(sfx);
+    }).join();
+    CHECK(second == ipc::ConnectResult::AlreadyAttached);
+
+    first.disconnect();
+    ipc::ConnectResult again = ipc::ConnectResult::Failed;
+    std::thread([&] {
+        ipc::ClientSession c;
+        again = c.connect(sfx);
+    }).join();
+    CHECK(again == ipc::ConnectResult::Ok);
+}
+
+TEST_CASE("ipc: no server and version checks") {
+    std::wstring sfx = tools::uniqueSuffix(L"Ver");
+    {
+        ipc::ClientSession c;
+        CHECK(c.connect(sfx) == ipc::ConnectResult::NoServer);
+    }
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+
+    server.control()->versionMajor = kVersionMajor + 1;
+    {
+        ipc::ClientSession c;
+        CHECK(c.connect(sfx) == ipc::ConnectResult::VersionMismatch);
+    }
+    server.control()->versionMajor = kVersionMajor;
+    server.control()->versionMinor = kVersionMinor + 7;
+    {
+        ipc::ClientSession c;
+        CHECK(c.connect(sfx) == ipc::ConnectResult::Ok);
+    }
+}
+
+TEST_CASE("ipc: the request region grows and the server reads it intact") {
+    std::wstring sfx = tools::uniqueSuffix(L"Grow");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx, 4096) == ipc::ConnectResult::Ok);
+    u32 genBefore = server.control()->reqGen;
+
+    REQUIRE(client.tryAcquireSend(0));
+    std::vector<float> positions(30000);  // 120 KB, far over the region size
+    for (size_t i = 0; i < positions.size(); ++i) positions[i] = float(i);
+
+    bool written = false;
+    for (int attempt = 0; attempt < 2 && !written; ++attempt) {
+        RecordWriter w = beginRequest(client.requestData(), client.requestCapacity());
+        auto* m = w.begin<MeshFrameRecord>();
+        if (m) m->vertexCount = 10000;
+        ArrayRef ref = w.appendArray(positions.data(), u32(positions.size()));
+        if (m) m->positions = ref;
+        w.end(m);
+        written = finishRequest(w, 1, kRequestFullSync);
+        if (!written) REQUIRE(client.growRequest(w.requiredBytes()));
+    }
+    REQUIRE(written);
+    CHECK(server.control()->reqGen != genBefore);
+    client.submit();
+
+    REQUIRE(server.waitForRequest(1000) == ipc::WaitResult::Signaled);
+    std::vector<std::byte> buf;
+    REQUIRE(server.takeRequest(buf));
+    CHECK(server.connected());
+    CHECK(server.control()->lastConsumedSeq == 1);
+
+    const RequestHeader* h = nullptr;
+    bool valid = false;
+    RecordReader rd = readRequest(buf.data(), u32(buf.size()), h, valid);
+    REQUIRE(valid);
+    RecordView rv;
+    REQUIRE(rd.next(rv));
+    auto arr = rd.array<float>(rv.as<MeshFrameRecord>()->positions);
+    REQUIRE(arr.size() == positions.size());
+    CHECK(arr[29999] == 29999.0f);
+
+    // Consumed: the client may send again at once.
+    CHECK(client.tryAcquireSend(0));
+}
+
+TEST_CASE("ipc: triple buffer never shows a torn slot") {
+    std::wstring sfx = tools::uniqueSuffix(L"Slots");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    REQUIRE(server.ensureResponse(256, 64));
+
+    constexpr u64 kFrames = 10000;
+    std::atomic<bool> done{false};
+    std::thread writer([&] {
+        for (u64 seq = 1; seq <= kFrames; ++seq) {
+            ipc::SlotView s = server.writeSlot();
+            std::memcpy(s.color, &seq, sizeof seq);  // head stamp first
+            std::memset(s.color + 8, int(seq & 0xFF), size_t(s.colorPitch) * s.height - 8);
+            auto* end = reinterpret_cast<std::byte*>(s.depth) + size_t(s.depthPitch) * s.height;
+            std::memcpy(end - 8, &seq, sizeof seq);  // tail stamp last
+            server.publish(seq);
+        }
+        done = true;
+    });
+
+    u64 last = 0, seen = 0, torn = 0, backwards = 0;
+    while (!done || last < kFrames) {
+        ipc::SlotView s = client.acquireLatest();
+        if (!s) continue;
+        tools::Stamps st = tools::readStamps(s);
+        if (st.head != st.tail || st.head != s.seq) ++torn;
+        if (s.seq < last) ++backwards;
+        if (s.seq != last) ++seen;
+        last = s.seq;
+        if (done && last == kFrames) break;
+    }
+    writer.join();
+    CHECK(torn == 0);
+    CHECK(backwards == 0);
+    CHECK(last == kFrames);
+    MESSAGE("distinct frames seen by the reader: " << seen);
+}
+
+TEST_CASE("ipc: a new image size gives a new response generation") {
+    std::wstring sfx = tools::uniqueSuffix(L"Resize");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+
+    REQUIRE(server.ensureResponse(64, 32));
+    u32 gen1 = server.control()->respGen;
+    tools::drawFakeFrame(server.writeSlot());
+    tools::stampSlot(server.writeSlot(), 1);
+    server.publish(1);
+    ipc::SlotView a = client.acquireLatest();
+    REQUIRE(a);
+    CHECK(a.width == 64);
+
+    REQUIRE(server.ensureResponse(64, 32));  // same size: same region
+    CHECK(server.control()->respGen == gen1);
+
+    REQUIRE(server.ensureResponse(128, 48));
+    CHECK(server.control()->respGen != gen1);
+    CHECK_FALSE(client.acquireLatest());  // nothing published in the new region yet
+    tools::stampSlot(server.writeSlot(), 2);
+    server.publish(2);
+    ipc::SlotView b = client.acquireLatest();
+    REQUIRE(b);
+    CHECK(b.width == 128);
+    CHECK(b.height == 48);
+    CHECK(b.seq == 2);
+}
+
+TEST_CASE("ipc: a slot carries UE's timing and GPU frame time") {
+    std::wstring sfx = tools::uniqueSuffix(L"Timing");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    REQUIRE(server.ensureResponse(16, 16));
+
+    SlotTiming timing{};
+    timing.applyMs = 1.0f;
+    timing.renderMs = 2.0f;
+    timing.readbackMs = 30.0f;
+    timing.copyMs = 3.0f;
+    server.publish(1, timing, 12.5f);
+    ipc::SlotView s = client.acquireLatest();
+    REQUIRE(s);
+    CHECK(s.timing.readbackMs == 30.0f);
+    CHECK(s.timing.copyMs == 3.0f);
+    CHECK(s.gpuMs == 12.5f);
+
+    server.publish(2);  // a server that does not know the GPU time
+    s = client.acquireLatest();
+    REQUIRE(s);
+    CHECK(s.gpuMs == 0.0f);
+    CHECK(s.gpuValue == 0);
+}
+
+TEST_CASE("ipc: shared GPU pairs shown by the ready or read slot are in use") {
+    std::wstring sfx = tools::uniqueSuffix(L"GpuPair");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    REQUIRE(server.ensureResponse(16, 16));
+
+    server.publish(1, {}, 0.0f, 10, 4);  // ready: pair 4
+    CHECK(server.gpuPairInUse(4));
+    CHECK_FALSE(server.gpuPairInUse(5));
+
+    ipc::SlotView s = client.acquireLatest();  // Maya reads pair 4
+    REQUIRE(s);
+    CHECK(s.gpuValue == 10);
+    CHECK(s.gpuPair == 4);
+    server.publish(2, {}, 0.0f, 11, 5);  // ready: pair 5
+    CHECK(server.gpuPairInUse(4));
+    CHECK(server.gpuPairInUse(5));
+
+    s = client.acquireLatest();  // Maya moves on to pair 5; pair 4 is free
+    REQUIRE(s);
+    CHECK(s.gpuPair == 5);
+    CHECK_FALSE(server.gpuPairInUse(4));
+    CHECK(server.gpuPairInUse(5));
+
+    server.publish(3);  // a CPU frame shows no pair
+    CHECK(server.gpuPairInUse(5));  // Maya still reads it
+    s = client.acquireLatest();
+    REQUIRE(s);
+    CHECK(s.gpuValue == 0);
+    CHECK_FALSE(server.gpuPairInUse(5));
+}
+
+// The size in the control block can already belong to a newer, smaller
+// region when the client opens the generation it read. The client must still
+// map the whole region it opens, so the slots it reads lie inside the view.
+TEST_CASE("ipc: a stale region size does not shorten the client's view") {
+    std::wstring sfx = tools::uniqueSuffix(L"StaleSize");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+
+    REQUIRE(server.ensureResponse(512, 256));
+    tools::drawFakeFrame(server.writeSlot());
+    server.publish(7);
+    server.control()->respBytes = ipc::responseRegionBytes(16, 16, ipc::kDefaultEventBytes);  // a smaller region's size
+
+    ipc::SlotView s = client.acquireLatest();
+    REQUIRE(s);
+    CHECK(s.width == 512);
+    CHECK(s.seq == 7);
+    // The last texel of the last row is readable and holds what the server drew.
+    CHECK(tools::pixelColor(s, 511, 255) == tools::expectedColor(511, 255));
+    CHECK(tools::pixelDepth(s, 511, 255) == doctest::Approx(tools::expectedDepth(511, 255, 512, 256)));
+}
+
+TEST_CASE("ipc: the client sees the server die within 100 ms") {
+    std::wstring sfx = tools::uniqueSuffix(L"Death");
+    tools::ChildProcess ue;
+    REQUIRE(ue.start(LUV_FAKE_UE_PATH, L"--quiet --suffix " + sfx));
+
+    ipc::ClientSession client;
+    auto deadline = Clock::now() + std::chrono::seconds(5);
+    ipc::ConnectResult cr;
+    while ((cr = client.connect(sfx)) != ipc::ConnectResult::Ok && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    REQUIRE(cr == ipc::ConnectResult::Ok);
+
+    TerminateProcess(ue.handle(), 1);
+    auto t0 = Clock::now();
+    ipc::WaitResult r = client.waitFrame(2000);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count();
+    CHECK(r == ipc::WaitResult::PeerDied);
+    CHECK(ms < 100);
+    CHECK_FALSE(client.connected());
+}
+
+TEST_CASE("ipc: several editors are listed and the client picks one") {
+    std::wstring sfx = tools::uniqueSuffix(L"Several");
+    tools::ChildProcess a, b;
+    REQUIRE(a.start(LUV_FAKE_UE_PATH, L"--quiet --project Alpha --suffix " + sfx));
+    REQUIRE(b.start(LUV_FAKE_UE_PATH, L"--quiet --project Beta --suffix " + sfx));
+    auto deadline = Clock::now() + std::chrono::seconds(5);
+    std::vector<ipc::ServerInfo> servers;
+    while ((servers = ipc::listServers(sfx)).size() < 2 && Clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    REQUIRE(servers.size() == 2);
+    const ipc::ServerInfo& alpha = servers[0].projectName == "Alpha" ? servers[0] : servers[1];
+    const ipc::ServerInfo& beta = servers[0].projectName == "Alpha" ? servers[1] : servers[0];
+    CHECK(alpha.projectName == "Alpha");
+    CHECK(beta.projectName == "Beta");
+    CHECK(alpha.projectFile == "C:/fake-ue/Alpha.uproject");
+    CHECK(alpha.mayaPid == 0);
+    CHECK(ipc::listServers(sfx + L"X").empty());  // another suffix sees none
+
+    ipc::ClientSession first;
+    CHECK(first.connect(sfx) == ipc::ConnectResult::SeveralServers);
+    REQUIRE(first.connectTo(beta.pid, sfx) == ipc::ConnectResult::Ok);
+    CHECK(first.serverPid() == beta.pid);
+
+    // Beta is taken now, so the next client gets the only free one, Alpha.
+    ipc::ConnectResult second = ipc::ConnectResult::Failed;
+    u32 secondPid = 0;
+    std::vector<ipc::ServerInfo> during;
+    std::thread([&] {
+        ipc::ClientSession c;
+        second = c.connect(sfx);
+        secondPid = c.serverPid();
+        during = ipc::listServers(sfx);
+        ipc::ClientSession d;  // both taken
+        CHECK(d.connect(sfx) == ipc::ConnectResult::AlreadyAttached);
+        CHECK(d.connectTo(beta.pid, sfx) == ipc::ConnectResult::AlreadyAttached);
+    }).join();
+    CHECK(second == ipc::ConnectResult::Ok);
+    CHECK(secondPid == alpha.pid);
+    REQUIRE(during.size() == 2);
+    CHECK(during[0].mayaPid == ipc::currentPid());
+    CHECK(during[1].mayaPid == ipc::currentPid());
+
+    // A process id that serves nothing is refused.
+    ipc::ClientSession none;
+    CHECK(none.connectTo(ipc::currentPid(), sfx) == ipc::ConnectResult::NoServer);
+}
+
+TEST_CASE("ipc: project text is cut before a character that does not fit") {
+    char field[6];
+    ipc::copyText(field, sizeof field, "abc");
+    CHECK(std::string(field) == "abc");
+    ipc::copyText(field, sizeof field, "abcd\xC3\xA9");  // "abcdé": the two-byte é does not fit in 5
+    CHECK(std::string(field) == "abcd");
+    ipc::copyText(field, sizeof field, "abcdefgh");
+    CHECK(std::string(field) == "abcde");
+}
+
+TEST_CASE("ipc: the server drops a client that disconnects cleanly") {
+    std::wstring sfx = tools::uniqueSuffix(L"Clean");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    REQUIRE(client.tryAcquireSend(0));
+    RecordWriter w = beginRequest(client.requestData(), client.requestCapacity());
+    REQUIRE(finishRequest(w, 1, kRequestFullSync));
+    client.submit();
+    REQUIRE(server.waitForRequest(1000) == ipc::WaitResult::Signaled);
+    std::vector<std::byte> buf;
+    REQUIRE(server.takeRequest(buf));
+    REQUIRE(server.connected());
+
+    REQUIRE(client.tryAcquireSend(0));  // owns the send, then leaves without submitting
+    client.disconnect();
+    CHECK(server.waitForRequest(50) == ipc::WaitResult::PeerDied);
+    CHECK_FALSE(server.connected());
+    CHECK(server.control()->state == u32(SessionState::Idle));
+
+    // The next client may send immediately.
+    ipc::ClientSession next;
+    REQUIRE(next.connect(sfx) == ipc::ConnectResult::Ok);
+    CHECK(next.tryAcquireSend(0));
+}

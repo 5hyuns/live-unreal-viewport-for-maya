@@ -1,0 +1,48 @@
+# Runs a GUI check script in interactive Maya against fake-ue.
+#   tools/run-maya-gui-check.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore] [-Config Release] [-NoColorManagement]
+#                                [-Script composite_check.py] [-FakeUeArgs '--time-color --delay-ms 30'] [-Tag name]
+# -Script names a file in maya/liveUnrealViewport/tests/gui (default: the compositing check).
+# -FakeUeArgs adds options to fake-ue; -Tag is appended to the output folder name, so runs with
+# different options keep their results apart.
+# Opens a Maya window for a short time. Results go to build/gui-check/<device>[-raw]/ for the
+# compositing check and to build/gui-check/<script name>-<device>/ for other scripts.
+param(
+  [string]$Device = 'VirtualDeviceDx11',
+  [string]$Config = 'Release',
+  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [switch]$NoColorManagement,
+  [string]$Script = 'composite_check.py',
+  [string]$FakeUeArgs = '',
+  [string]$Tag = ''
+)
+$repo = Split-Path -Parent $PSScriptRoot
+$prefix = if ($Script -eq 'composite_check.py') { '' } else { [IO.Path]::GetFileNameWithoutExtension($Script) + '-' }
+$out = Join-Path $repo ("build\gui-check\$prefix$Device" + $(if ($NoColorManagement) { '-raw' } else { '' }) + $(if ($Tag) { "-$Tag" } else { '' }))
+New-Item -ItemType Directory -Force $out | Out-Null
+Get-ChildItem $out -File | Remove-Item
+
+$env:LUV_PLUGIN_PATH = Join-Path $repo "build\maya\liveUnrealViewport\$Config\liveUnrealViewport.mll"
+$env:LUV_GUI_OUT = $out
+$env:LUV_GUI_SCRIPT = Join-Path $repo "maya\liveUnrealViewport\tests\gui\$Script"
+$env:LUV_IPC_SUFFIX = 'GuiCheck' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$env:MAYA_VP2_DEVICE_OVERRIDE = $Device
+$env:LUV_GUI_COLOR_MANAGEMENT = $(if ($NoColorManagement) { '0' } else { '1' })
+# Skip the Home screen and other start-up prompts so the check runs unattended.
+$env:MAYA_NO_HOME = '1'
+$env:MAYA_DISABLE_CIP = '1'
+$env:MAYA_DISABLE_CER = '1'
+$env:MAYA_DISABLE_ADP = '1'
+
+$fakeUe = Start-Process -FilePath (Join-Path $repo "build\shared\tools\$Config\fake-ue.exe") `
+  -ArgumentList (@('--suffix', $env:LUV_IPC_SUFFIX) + ($FakeUeArgs -split '\s+' | Where-Object { $_ })) -PassThru -WindowStyle Hidden `
+  -RedirectStandardOutput (Join-Path $out 'fake-ue.log') -RedirectStandardError (Join-Path $out 'fake-ue.err')
+try {
+  $mel = Join-Path $repo 'maya\liveUnrealViewport\tests\gui\run_gui_script.mel'
+  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $out 'maya.log')`"") -PassThru
+  if (-not $maya.WaitForExit(900000)) { Stop-Process -Id $maya.Id -Force; Write-Output 'Maya did not finish within 15 minutes' }
+}
+finally {
+  Stop-Process -Id $fakeUe.Id -Force -ErrorAction SilentlyContinue
+}
+$resultFile = Join-Path $out 'result.json'
+if (Test-Path $resultFile) { Get-Content $resultFile } else { Write-Output 'no result.json' }

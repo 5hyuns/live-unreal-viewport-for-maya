@@ -1,0 +1,96 @@
+// LuvMaterialSlots - the UE material of each Maya shading group (slot):
+// loads the material a slot names, sets the slot's parameter values on an
+// instance of it, and collects what Maya should hear about it (MaterialInfo,
+// errors, warnings). Game thread only.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "LuvProtocolInclude.h"
+#include "UObject/GCObject.h"
+
+class UMaterialInstanceConstant;
+class UMaterialInstanceDynamic;
+class UMaterialInterface;
+
+// One parameter value. Scalar uses Value.R, Switch uses Value.R != 0,
+// Texture uses Text (a UE asset path).
+struct FLuvParam
+{
+	FName Name;
+	luv::protocol::ParamKind Kind = luv::protocol::ParamKind::Scalar;
+	FLinearColor Value = FLinearColor::Transparent;
+	FString Text;
+};
+
+// What a slot's material load gave: sent to Maya as a MaterialInfo event.
+struct FLuvMaterialInfo
+{
+	uint64 SlotId = 0;
+	luv::protocol::MaterialLoad Result = luv::protocol::MaterialLoad::Ok;
+	FString Path;
+	TArray<FLuvParam> Params;  // the material's parameters with their defaults (Ok only)
+};
+
+// An error (sent as NodeError for the slot) or a warning (sent as a Log event).
+struct FLuvSlotProblem
+{
+	uint64 SlotId = 0;
+	bool bError = false;
+	uint32 Code = 0;  // errors: 1 not found, 2 not a material
+	FString Message;
+};
+
+class FLuvMaterialSlots : public FGCObject
+{
+public:
+	FLuvMaterialSlots() = default;
+	virtual ~FLuvMaterialSlots() override = default;
+
+	// Applies one MaterialSlot record. An empty path means the default
+	// material with BaseColor; otherwise the material at Path (loaded when
+	// the path differs from the slot's last one) with Params set on it.
+	// Every call sets the full list: a parameter left out goes back to the
+	// material's default.
+	void Apply(uint64 SlotId, const FString& Path, const TArray<FLuvParam>& Params, const FLinearColor& BaseColor);
+
+	// The material meshes of this slot use, or null for an unknown slot.
+	UMaterialInterface* Find(uint64 SlotId) const;
+	void Clear();
+
+	// What Maya should hear since the last call.
+	TArray<FLuvMaterialInfo> TakeInfos();
+	TArray<FLuvSlotProblem> TakeProblems();
+
+	// Static switch permutations built for this slot (tests).
+	int32 PermutationBuilds(uint64 SlotId) const;
+
+	// M_LuvDefault from the plugin content (the engine's default material if it is missing).
+	UMaterialInterface* DefaultMaterial();
+
+	// FGCObject
+	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
+	virtual FString GetReferencerName() const override { return TEXT("FLuvMaterialSlots"); }
+
+private:
+	struct FSlot
+	{
+		FString Path;
+		bool bLoaded = false;   // Path was applied at least once
+		bool bDefault = true;   // Base is the default material
+		TObjectPtr<UMaterialInterface> Base = nullptr;
+		TMap<FName, luv::protocol::ParamKind> Known;  // Base's parameters
+		TArray<TPair<FName, bool>> Switches;            // sorted by name; empty = no switch instance
+		TObjectPtr<UMaterialInstanceConstant> SwitchInstance = nullptr;
+		TObjectPtr<UMaterialInstanceDynamic> Instance = nullptr;
+		TSet<FString> Warned;  // warnings already sent since the last load
+		int32 Builds = 0;
+	};
+
+	void Load(uint64 SlotId, FSlot& Slot, const FString& Path);
+	void Warn(uint64 SlotId, FSlot& Slot, const FString& Message);
+
+	TMap<uint64, FSlot> Slots;
+	TArray<FLuvMaterialInfo> Infos;
+	TArray<FLuvSlotProblem> Problems;
+	TObjectPtr<UMaterialInterface> LoadedDefault = nullptr;
+};

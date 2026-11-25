@@ -1,0 +1,97 @@
+#include "LuvSettingsNode.h"
+
+#include <maya/MDGModifier.h>
+#include <maya/MFnDependencyNode.h>
+#include <maya/MFnEnumAttribute.h>
+#include <maya/MFnNumericAttribute.h>
+#include <maya/MFnStringData.h>
+#include <maya/MFnTypedAttribute.h>
+#include <maya/MItDependencyNodes.h>
+
+#include "LuvProtocol.h"
+
+namespace luv {
+
+// Local plug-in id range, next to luvEngineActor.
+const MTypeId LuvSettingsNode::kId(0x0007F4A1);
+const MString LuvSettingsNode::kTypeName("luvSettings");
+MObject LuvSettingsNode::aLevelPath;
+MObject LuvSettingsNode::aScreenPercentage;
+MObject LuvSettingsNode::aRenderWarmup;
+MObject LuvSettingsNode::aEngineWarmup;
+MObject LuvSettingsNode::aSendLights;
+MObject LuvSettingsNode::aLightIntensityScale;
+MObject LuvSettingsNode::aOutputMode;
+MObject LuvSettingsNode::aMotionBlur;
+MObject LuvSettingsNode::aAutoExposure;
+MObject LuvSettingsNode::aExposureCompensation;
+MObject LuvSettingsNode::aFixedEv100;
+MObject LuvSettingsNode::aBloom;
+MObject LuvSettingsNode::aLensFlares;
+MObject LuvSettingsNode::aVignette;
+MObject LuvSettingsNode::aFog;
+MObject LuvSettingsNode::aAmbientOcclusion;
+MObject LuvSettingsNode::aFilmGrain;
+
+MStatus LuvSettingsNode::initialize() {
+    MFnTypedAttribute t;
+    MFnNumericAttribute n;
+    MFnEnumAttribute e;
+    aLevelPath = t.create("levelPath", "lvp", MFnData::kString, MFnStringData().create(""));
+    aScreenPercentage = n.create("screenPercentage", "scp", MFnNumericData::kFloat, 100.0);
+    n.setMin(1.0);
+    n.setMax(400.0);
+    aRenderWarmup = n.create("renderWarmup", "rwu", MFnNumericData::kInt, 16);
+    n.setMin(0);
+    aEngineWarmup = n.create("engineWarmup", "ewu", MFnNumericData::kInt, 0);
+    n.setMin(0);
+    aSendLights = n.create("sendLights", "sdl", MFnNumericData::kBoolean, 1);
+    aLightIntensityScale = n.create("lightIntensityScale", "lis", MFnNumericData::kFloat, 1.0);
+    n.setMin(0.0);
+    aOutputMode = e.create("outputMode", "otm", 0);
+    e.addField("Lit", short(protocol::OutputMode::Lit));
+    e.addField("Unlit", short(protocol::OutputMode::Unlit));
+    e.addField("Normal", short(protocol::OutputMode::Normal));
+    e.addField("Depth", short(protocol::OutputMode::Depth));
+    aMotionBlur = n.create("motionBlur", "mbl", MFnNumericData::kBoolean, 1);
+    aAutoExposure = n.create("autoExposure", "aex", MFnNumericData::kBoolean, 1);
+    aExposureCompensation = n.create("exposureCompensation", "exc", MFnNumericData::kFloat, 0.0);
+    n.setSoftMin(-5.0);
+    n.setSoftMax(5.0);
+    aFixedEv100 = n.create("fixedEv100", "fev", MFnNumericData::kFloat, 1.0);  // as UE's editor viewport
+    n.setSoftMin(-2.0);
+    n.setSoftMax(16.0);
+    aBloom = n.create("bloom", "blm", MFnNumericData::kBoolean, 1);
+    aLensFlares = n.create("lensFlares", "lfl", MFnNumericData::kBoolean, 1);
+    aVignette = n.create("vignette", "vgn", MFnNumericData::kBoolean, 1);
+    aFog = n.create("fog", "fog", MFnNumericData::kBoolean, 1);
+    aAmbientOcclusion = n.create("ambientOcclusion", "aoc", MFnNumericData::kBoolean, 1);
+    aFilmGrain = n.create("filmGrain", "fgr", MFnNumericData::kBoolean, 1);
+    for (const MObject& a : {aLevelPath, aScreenPercentage, aRenderWarmup, aEngineWarmup, aSendLights,
+                             aLightIntensityScale, aOutputMode, aMotionBlur, aAutoExposure, aExposureCompensation,
+                             aFixedEv100, aBloom, aLensFlares, aVignette, aFog, aAmbientOcclusion, aFilmGrain}) {
+        MStatus status = addAttribute(a);
+        if (!status) return status;
+    }
+    return MS::kSuccess;
+}
+
+MObject LuvSettingsNode::find() {
+    for (MItDependencyNodes it(MFn::kPluginDependNode); !it.isDone(); it.next()) {
+        MObject node = it.thisNode();
+        if (MFnDependencyNode(node).typeId() == kId) return node;
+    }
+    return MObject();
+}
+
+MObject LuvSettingsNode::findOrCreate() {
+    MObject node = find();
+    if (!node.isNull()) return node;
+    MDGModifier mod;
+    node = mod.createNode(kId);
+    mod.renameNode(node, kTypeName);
+    if (!mod.doIt()) return MObject();
+    return node;
+}
+
+}  // namespace luv
