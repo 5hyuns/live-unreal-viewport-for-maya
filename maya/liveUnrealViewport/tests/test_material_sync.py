@@ -82,6 +82,32 @@ class AutoMatch(unittest.TestCase):
         self.assertEqual(cmds.getAttr(skin + ".luvUeMaterial"), "/Game/Chars/Hero/M_Skin.M_Skin")
 
 
+class Filters(unittest.TestCase):
+    """The Mapping tab's search box and Unmatched only switch."""
+
+    def setUp(self):
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin(PLUGIN, quiet=True)
+
+    def test_search_and_unmatched_only(self):
+        skin = lambert_group("skin_SG", make_cube()[0])
+        chair = lambert_group("Chair_MAT", make_cube()[0])
+        other = lambert_group("lambert9SG", make_cube()[0])
+        sync.auto_match(UE)
+        table = sync.rows(UE)
+        self.assertEqual([r["group"] for r in sync.filter_rows(table, "  CHAIR ")], [chair])
+        self.assertEqual([r["group"] for r in sync.filter_rows(table, "mi_skin")], [skin])  # the UE material column
+        self.assertEqual([r["group"] for r in sync.filter_rows(table, "lambert9")], [other])
+        self.assertEqual(sorted(r["group"] for r in sync.filter_rows(table, unmatched_only=True)), sorted([skin, other]))
+        self.assertEqual(sync.filter_rows(table, "chair", unmatched_only=True), [])
+        self.assertEqual(len(sync.filter_rows(table)), 3)
+
+    def test_ue_list_search(self):
+        self.assertEqual(sync.filter_paths(UE, "SKIN"), UE[:2])
+        self.assertEqual(sync.filter_paths(UE, "/props/"), ["/Game/Props/M_Chair.M_Chair"])
+        self.assertEqual(sync.filter_paths(UE, ""), UE)
+
+
 class References(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.mkdtemp()

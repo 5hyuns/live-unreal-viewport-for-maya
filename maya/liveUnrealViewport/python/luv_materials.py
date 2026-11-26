@@ -8,6 +8,10 @@ UE and reports back what UE loaded (`liveUnrealViewport -materialInfo`).
     import luv_materials
     luv_materials.show()
 
+The Mapping tab lists every shading group with the UE material it is matched
+to by name or was given by hand (luv_material_sync), filters them, and takes
+UE materials dragged from UE's list onto a group.
+
 MaterialModel holds the logic and needs no Qt; MaterialWindow is the PySide6
 view on top of it.
 """
@@ -252,6 +256,9 @@ def _window_class():
     from maya import OpenMayaUI
     from shiboken6 import wrapInstance
 
+    ROLE = QtCore.Qt.UserRole          # a row's shading group (column 0), its namespace (column 1)
+    NS_ROLE = QtCore.Qt.UserRole + 1   # a reference row's namespace
+
     def maya_main_window():
         ptr = OpenMayaUI.MQtUtil.mainWindow()
         return wrapInstance(int(ptr), QtWidgets.QWidget) if ptr else None
@@ -291,10 +298,215 @@ def _window_class():
             split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
             split.addWidget(self.groups)
             split.addWidget(self.params)
+            parameters = QtWidgets.QWidget()
+            page = QtWidgets.QVBoxLayout(parameters)
+            page.addLayout(buttons)
+            page.addWidget(split)
+
+            self.tabs = QtWidgets.QTabWidget()
+            self.tabs.addTab(parameters, "Parameters")
+            self.tabs.addTab(self._mapping_page(), "Mapping")
+            self.tabs.currentChanged.connect(lambda _=0: self.refresh())
             layout = QtWidgets.QVBoxLayout(self)
-            layout.addLayout(buttons)
-            layout.addWidget(split)
+            layout.addWidget(self.tabs)
             layout.addWidget(self.status)
+
+        # -- Mapping tab: which UE material each shading group stands for,
+        #    matched by name (luv_material_sync) or chosen by hand.
+        def _mapping_page(self):
+            window = self
+
+            class GroupTree(QtWidgets.QTreeWidget):
+                """Takes UE material paths dropped from the UE list onto a group row."""
+
+                def dragEnterEvent(self, event):
+                    if event.mimeData().hasText():
+                        event.acceptProposedAction()
+
+                def dragMoveEvent(self, event):
+                    item = self.itemAt(event.position().toPoint())
+                    if event.mimeData().hasText() and item is not None and item.data(0, ROLE):
+                        event.acceptProposedAction()
+                    else:
+                        event.ignore()
+
+                def dropEvent(self, event):
+                    item = self.itemAt(event.position().toPoint())
+                    sg = item.data(0, ROLE) if item is not None else None
+                    if sg and event.mimeData().hasText():
+                        window._set_manual([sg], event.mimeData().text().strip())
+                        event.acceptProposedAction()
+
+            page = QtWidgets.QWidget()
+            self.map_search = QtWidgets.QLineEdit()
+            self.map_search.setPlaceholderText("Search groups, shaders, UE materials")
+            self.map_search.textChanged.connect(lambda _="": self._refresh_mapping())
+            self.map_unmatched = QtWidgets.QCheckBox("Unmatched only")
+            self.map_unmatched.toggled.connect(lambda _=False: self._refresh_mapping())
+
+            self.map_tree = GroupTree()
+            self.map_tree.setHeaderLabels(["Shading group", "Shader", "UE material", "State"])
+            self.map_tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+            self.map_tree.setAcceptDrops(True)
+            self.map_tree.setDragDropMode(QtWidgets.QAbstractItemView.DropOnly)
+            self.map_tree.itemDoubleClicked.connect(self._candidates_menu)
+
+            self.ue_search = QtWidgets.QLineEdit()
+            self.ue_search.setPlaceholderText("Search UE materials")
+            self.ue_search.textChanged.connect(lambda _="": self._refresh_ue_list())
+            self.ue_list = QtWidgets.QListWidget()
+            self.ue_list.setDragEnabled(True)
+            self.ue_list.setDragDropMode(QtWidgets.QAbstractItemView.DragOnly)
+            self.ue_list.itemDoubleClicked.connect(
+                lambda item: self._set_manual(self._selected_mapping_groups(), item.text()))
+
+            actions = QtWidgets.QHBoxLayout()
+            for label, slot, tip in (
+                    ("Auto-match all", self._auto_match_all,
+                     "Match every group that has no material chosen by hand"),
+                    ("Refresh UE list", self._refresh_ue_request, "Ask UE again for its materials under /Game"),
+                    ("Use selected UE material", self._use_ue_selection,
+                     "Give the selected groups the material selected in the UE list"),
+                    ("Clear selected", self._clear_mapping, "Selected groups: UE's default material, kept so"),
+                    ("Back to automatic", self._release_mapping, "Selected groups: matched by name again"),
+                    ("Folder hint...", self._folder_hint,
+                     "UE folder whose materials win for the selected group's reference")):
+                b = QtWidgets.QPushButton(label)
+                b.setToolTip(tip)
+                b.clicked.connect(slot)
+                actions.addWidget(b)
+            actions.addStretch(1)
+
+            top = QtWidgets.QHBoxLayout()
+            top.addWidget(self.map_search, 1)
+            top.addWidget(self.map_unmatched)
+            right = QtWidgets.QWidget()
+            right_layout = QtWidgets.QVBoxLayout(right)
+            right_layout.setContentsMargins(0, 0, 0, 0)
+            right_layout.addWidget(self.ue_search)
+            right_layout.addWidget(self.ue_list)
+            split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+            split.addWidget(self.map_tree)
+            split.addWidget(right)
+            split.setStretchFactor(0, 3)
+            split.setStretchFactor(1, 2)
+            layout = QtWidgets.QVBoxLayout(page)
+            layout.addLayout(top)
+            layout.addLayout(actions)
+            layout.addWidget(split)
+            return page
+
+        def _selected_mapping_groups(self):
+            return [item.data(0, ROLE) for item in self.map_tree.selectedItems() if item.data(0, ROLE)]
+
+        def _selected_namespace(self):
+            for item in self.map_tree.selectedItems():
+                return item.data(1, ROLE) if item.data(0, ROLE) else item.data(0, NS_ROLE)
+            return None
+
+        def _refresh_mapping(self):
+            keep = set(self._selected_mapping_groups())
+            table = luv_material_sync.filter_rows(luv_material_sync.rows(), self.map_search.text(),
+                                                 self.map_unmatched.isChecked())
+            self.map_tree.clear()
+            parents = {}
+            for row in table:
+                ns = row["namespace"]
+                parent = parents.get(ns)
+                if parent is None:
+                    parent = QtWidgets.QTreeWidgetItem([ns or "(scene)"])
+                    parent.setData(0, NS_ROLE, ns)
+                    parent.setFirstColumnSpanned(True)
+                    self.map_tree.addTopLevelItem(parent)
+                    parent.setExpanded(True)
+                    parents[ns] = parent
+                state = row["state"]
+                if state == "auto-ambiguous":
+                    state += " (%d)" % len(row["candidates"])
+                short = row["group"][len(ns) + 1:] if ns else row["group"]
+                item = QtWidgets.QTreeWidgetItem([short, row["shader"], row["material"] or "(default material)", state])
+                item.setData(0, ROLE, row["group"])
+                item.setData(1, ROLE, ns)
+                item.setToolTip(2, "\n".join(row["candidates"]) or "no UE material with a matching name")
+                if row["state"] in luv_material_sync.UNMATCHED:
+                    item.setForeground(3, QtGui.QBrush(QtGui.QColor(230, 160, 60)))
+                parent.addChild(item)
+                if row["group"] in keep:
+                    item.setSelected(True)
+            for c in range(4):
+                self.map_tree.resizeColumnToContents(c)
+            self._refresh_ue_list()
+
+        def _refresh_ue_list(self):
+            paths = cmds.liveUnrealViewport(ueMaterials=True) or []
+            self.ue_list.clear()
+            self.ue_list.addItems(luv_material_sync.filter_paths(paths, self.ue_search.text()))
+            if not paths:
+                self.status.setText("No UE material list yet: connect, or use Refresh UE list.")
+
+        def _set_manual(self, groups, path):
+            if not groups:
+                self.status.setText("Select shading groups first.")
+                return
+            for sg in groups:
+                luv_material_sync.set_manual(sg, path)
+            self.status.setText("%d group(s) -> %s" % (len(groups), path or "default material"))
+            self.refresh()
+
+        def _candidates_menu(self, item, _column=0):
+            sg = item.data(0, ROLE)
+            if not sg:
+                return
+            rows = luv_material_sync.rows(only=[sg])
+            menu = QtWidgets.QMenu(self)
+            for path in (rows[0]["candidates"] if rows else []):
+                menu.addAction(path, lambda p=path: self._set_manual([sg], p))
+            if menu.isEmpty():
+                menu.addAction("No UE material with a matching name").setEnabled(False)
+            menu.exec(QtGui.QCursor.pos())
+
+        def _auto_match_all(self):
+            changed = luv_material_sync.auto_match()
+            self.status.setText("Auto-match: %d group(s) changed." % changed)
+            self.refresh()
+
+        def _refresh_ue_request(self):
+            try:
+                luv_material_sync.request_list()
+                self.status.setText("Asked UE for its materials; the list updates when UE answers.")
+            except RuntimeError as e:
+                self.status.setText(str(e).strip())
+
+        def _use_ue_selection(self):
+            items = self.ue_list.selectedItems()
+            if not items:
+                self.status.setText("Select a UE material in the list on the right.")
+                return
+            self._set_manual(self._selected_mapping_groups(), items[0].text())
+
+        def _clear_mapping(self):
+            self._set_manual(self._selected_mapping_groups(), "")
+
+        def _release_mapping(self):
+            groups = self._selected_mapping_groups()
+            for sg in groups:
+                luv_material_sync.release(sg)
+            if groups:
+                luv_material_sync.auto_match(only=groups)
+            self.refresh()
+
+        def _folder_hint(self):
+            ns = self._selected_namespace()
+            if not ns:
+                self.status.setText("Select a group of a reference (a namespace) first.")
+                return
+            current = luv_material_sync.folder_hints().get(ns, "")
+            folder, ok = QtWidgets.QInputDialog.getText(
+                self, "Folder hint", "UE folder whose materials win for %s (empty: none):" % ns, text=current)
+            if ok:
+                luv_material_sync.set_folder_hint(ns, folder.strip())
+                luv_material_sync.auto_match()
+                self.refresh()
 
         # Refresh on Maya's selection change and on the plugin's events.
         def showEvent(self, event):
@@ -317,6 +529,9 @@ def _window_class():
             return items[0].text(0) if items else None
 
         def refresh(self):
+            if self.tabs.currentIndex() == 1:
+                self._refresh_mapping()
+                return
             keep = self.selected_group()
             self._loading = True
             self.groups.clear()

@@ -136,6 +136,30 @@ def release(sg):
     cmds.setAttr(sg + "." + AUTO_ATTR, "", type="string")
 
 
+UNMATCHED = (match.NONE, match.AMBIGUOUS)
+
+
+def filter_rows(table, text="", unmatched_only=False):
+    """The rows of rows() whose reference, group, shader or UE material holds
+    text (case ignored); with unmatched_only, only groups without a match or
+    with several candidates."""
+    text = text.strip().lower()
+    out = []
+    for row in table:
+        if unmatched_only and row["state"] not in UNMATCHED:
+            continue
+        if text and not any(text in (row[k] or "").lower() for k in ("namespace", "group", "shader", "material")):
+            continue
+        out.append(row)
+    return out
+
+
+def filter_paths(paths, text=""):
+    """UE material paths holding text (case ignored)."""
+    text = text.strip().lower()
+    return [p for p in paths if text in p.lower()]
+
+
 # ---------------------------------------------------------------------------
 # When it runs: UE's list arrives (after connect or Refresh), a reference is
 # loaded or reloaded, a scene is opened.
