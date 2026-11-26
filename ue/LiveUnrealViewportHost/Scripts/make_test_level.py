@@ -15,6 +15,12 @@
   /Game/LuvTests/L_LightTest the light check: no sun, sky or other light,
                              manual exposure bias 0 and no bloom, so only the
                              lights streamed from Maya light the scene
+  /Game/LuvTests/L_NormalTest the normal-map check: as L_MeshTest, plus four
+                             100 cm engine planes at UE (-300|-100|100|300, -300, 0)
+                             turned 0/90/180/270 degrees about Z, with
+                             M_LuvTestNormalTilt (lit gray, constant tangent-space
+                             normal (0.6, 0, 0.8): leans toward +U), so each plane
+                             faces the sun differently
 
 Run inside the editor:
   UnrealEditor-Cmd <uproject> -nullrhi -unattended -ExecutePythonScript=<this file>
@@ -97,6 +103,38 @@ def add_time_props():
     burst.set_actor_label("LuvParticles")
 
 
+def normal_tilt_material():
+    path = "/Game/LuvTests/Materials/M_LuvTestNormalTilt"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        unreal.EditorAssetLibrary.delete_asset(path)
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    edit = unreal.MaterialEditingLibrary
+    mat = tools.create_asset("M_LuvTestNormalTilt", "/Game/LuvTests/Materials", unreal.Material,
+                             unreal.MaterialFactoryNew())
+    base = edit.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -500, -200)
+    base.set_editor_property("constant", unreal.LinearColor(0.5, 0.5, 0.5, 1.0))
+    edit.connect_material_property(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    normal = edit.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -500, 100)
+    normal.set_editor_property("constant", unreal.LinearColor(0.6, 0.0, 0.8, 1.0))
+    edit.connect_material_property(normal, "", unreal.MaterialProperty.MP_NORMAL)
+    rough = edit.create_material_expression(mat, unreal.MaterialExpressionConstant, -500, 0)
+    rough.set_editor_property("r", 1.0)
+    edit.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    edit.recompile_material(mat)
+    unreal.EditorAssetLibrary.save_loaded_asset(mat)
+    return mat
+
+
+def add_normal_props():
+    material = normal_tilt_material()
+    plane_mesh = unreal.load_asset("/Engine/BasicShapes/Plane")
+    for i, yaw in enumerate((0, 90, 180, 270)):
+        plane = actors.spawn_actor_from_object(plane_mesh, unreal.Vector(-300 + 200 * i, -300, 0),
+                                               unreal.Rotator(0, 0, yaw))
+        plane.static_mesh_component.set_material(0, material)
+        plane.set_actor_label("LuvNormalPlane%d" % yaw)
+
+
 def add_lighting(motion_blur=True, exposure_bias=-3.0, sun_and_sky=True, bloom=True):
     if sun_and_sky:
         sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), unreal.Rotator(0, -50, 30))
@@ -127,7 +165,7 @@ def add_lighting(motion_blur=True, exposure_bias=-3.0, sun_and_sky=True, bloom=T
 
 LEVELS = (("/Game/LuvTests/L_AxisTest", add_axis_props), ("/Game/LuvTests/L_MeshTest", None),
           ("/Game/LuvTests/L_TimeTest", add_time_props), ("/Game/LuvTests/L_MaterialTest", None),
-          ("/Game/LuvTests/L_LightTest", None))
+          ("/Game/LuvTests/L_LightTest", None), ("/Game/LuvTests/L_NormalTest", add_normal_props))
 wanted = [n.strip() for n in os.environ.get("LUV_LEVELS", "").split(",") if n.strip()]
 for level, add_props in LEVELS:
     if wanted and level.rsplit("/", 1)[1] not in wanted:

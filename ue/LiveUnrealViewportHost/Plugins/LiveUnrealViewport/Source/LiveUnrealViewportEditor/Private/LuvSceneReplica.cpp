@@ -379,6 +379,12 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 			FLuvMeshFrameData Data;
 			LuvMeshConvert::Frame(Up, Frame->topologyHash, Frame->vertexCount, Reader.array<float>(Frame->positions),
 				Reader.array<float>(Frame->normals), Reader.array<float>(Frame->tangents), Reader.array<uint32>(Frame->indices), Data);
+			if (!(Frame->flags & kMeshFrameHasTangents))
+			{
+				const FLuvMeshTopologyData& Topology = Mesh->GetTopology();
+				const TArray<uint32>& Triangles = Data.Indices.IsEmpty() ? Topology.Indices : Data.Indices;
+				LuvMeshConvert::UvTangents(Topology.UV0, Triangles, Data);
+			}
 			Mesh->ApplyFrame(MoveTemp(Data));
 		}
 		else if (Record.type == RecordType::Light)

@@ -53,6 +53,14 @@ LIVEUNREALVIEWPORTRUNTIME_API void Frame(LuvCoords::EMayaUp Up, uint64 Hash, uin
 	std::span<const float> Positions, std::span<const float> Normals, std::span<const float> Tangents,
 	std::span<const uint32> Indices, FLuvMeshFrameData& Out);
 
+// Replaces Frame's tangents with ones that follow the UVs (UE's convention:
+// TangentX along +U, TangentY along +V of UE's UVs), for a frame Maya sent
+// without tangents, so tangent-space normal maps and anisotropy line up as on
+// an imported static mesh. Each vertex sums the UV gradients of its triangles;
+// a vertex whose UVs give no direction keeps the tangent it had.
+LIVEUNREALVIEWPORTRUNTIME_API void UvTangents(TConstArrayView<FVector2f> UV0, TConstArrayView<uint32> Indices,
+	FLuvMeshFrameData& Frame);
+
 // A unit vector orthogonal to the unit vector N.
 LIVEUNREALVIEWPORTRUNTIME_API FVector3f AnyTangent(const FVector3f& N);
 }  // namespace LuvMeshConvert

@@ -115,4 +115,61 @@ void Frame(LuvCoords::EMayaUp Up, uint64 Hash, uint32 NumVertices, std::span<con
 		CopyIndices(Indices, Out.Indices);
 	}
 }
+void UvTangents(TConstArrayView<FVector2f> UV0, TConstArrayView<uint32> Indices, FLuvMeshFrameData& Frame)
+{
+	const int32 NumVertices = Frame.Positions.Num();
+	if (UV0.Num() < NumVertices || Frame.TangentZ.Num() != NumVertices)
+	{
+		return;
+	}
+	TArray<FVector3f> SumU, SumV;
+	SumU.Init(FVector3f::ZeroVector, NumVertices);
+	SumV.Init(FVector3f::ZeroVector, NumVertices);
+	for (int32 I = 0; I + 2 < Indices.Num(); I += 3)
+	{
+		const uint32 A = Indices[I], B = Indices[I + 1], C = Indices[I + 2];
+		if (A >= uint32(NumVertices) || B >= uint32(NumVertices) || C >= uint32(NumVertices))
+		{
+			continue;
+		}
+		const FVector3f E1 = Frame.Positions[B] - Frame.Positions[A];
+		const FVector3f E2 = Frame.Positions[C] - Frame.Positions[A];
+		const FVector2f D1 = UV0[B] - UV0[A];
+		const FVector2f D2 = UV0[C] - UV0[A];
+		const float Det = D1.X * D2.Y - D2.X * D1.Y;
+		if (FMath::Abs(Det) < 1e-12f)
+		{
+			continue;
+		}
+		// The gradients of U and V over the triangle; weighting by the
+		// triangle's area (not dividing by |Det|) lets big triangles count more.
+		const float S = Det > 0.0f ? 1.0f : -1.0f;
+		const FVector3f DU = (E1 * D2.Y - E2 * D1.Y) * S;
+		const FVector3f DV = (E2 * D1.X - E1 * D2.X) * S;
+		for (const uint32 V : {A, B, C})
+		{
+			SumU[V] += DU;
+			SumV[V] += DV;
+		}
+	}
+	const int32 Tasks = FMath::DivideAndRoundUp(NumVertices, kVerticesPerTask);
+	ParallelFor(Tasks, [&](int32 Task)
+	{
+		const int32 Begin = Task * kVerticesPerTask;
+		const int32 End = FMath::Min(NumVertices, Begin + kVerticesPerTask);
+		for (int32 V = Begin; V < End; ++V)
+		{
+			const FVector3f N = Frame.TangentZ[V];
+			const FVector3f X = SumU[V] - N * FVector3f::DotProduct(SumU[V], N);
+			if (X.SizeSquared() < 1e-20f)
+			{
+				continue;
+			}
+			const FVector3f T = X.GetUnsafeNormal();
+			const FVector3f Y = FVector3f::CrossProduct(N, T);
+			Frame.TangentX[V] = T;
+			Frame.TangentY[V] = FVector3f::DotProduct(Y, SumV[V]) < 0.0f ? -Y : Y;
+		}
+	});
+}
 }  // namespace LuvMeshConvert
