@@ -17,10 +17,10 @@ public:
 	SHADER_USE_PARAMETER_STRUCT(FLuvLinearDepthCS, FGlobalShader);
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float>, SceneDepth)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float>, OutDepth)
 		SHADER_PARAMETER(FVector4f, InvDeviceZToWorldZ)
-		SHADER_PARAMETER(FIntPoint, SrcOffset)
 		SHADER_PARAMETER(FIntPoint, OutSize)
 	END_SHADER_PARAMETER_STRUCT()
 
@@ -70,7 +70,7 @@ void FLuvDepthViewExtension::PostRenderBasePassDeferred_RenderThread(FRDGBuilder
 	Parameters->SceneDepth = SceneDepth;
 	Parameters->OutDepth = GraphBuilder.CreateUAV(Linear);
 	Parameters->InvDeviceZToWorldZ = InView.InvDeviceZToWorldZTransform;
-	Parameters->SrcOffset = InView.UnscaledViewRect.Min;
+	Parameters->View = InView.ViewUniformBuffer;  // the view's rectangle in SceneDepth (internal resolution)
 	Parameters->OutSize = PendingSize;
 
 	TShaderMapRef<FLuvLinearDepthCS> Shader(GetGlobalShaderMap(InView.GetFeatureLevel()));
