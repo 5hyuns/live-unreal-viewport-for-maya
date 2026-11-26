@@ -72,6 +72,7 @@ private:
     void sendPlayblastFrame(ipc::ClientSession& session, const MHWRender::MFrameContext& frame);
     bool ensureManipTargets();
     void releaseManipTargets();
+    bool takesLivePanel(const MString& destination);
 
     std::unique_ptr<LuvImageQuad> quad_;
     std::unique_ptr<LuvSceneRender> scene_;
@@ -94,6 +95,11 @@ private:
     uint64_t shownSeq_ = 0;
     bool showImage_ = false;
     MString destination_;  // the panel this draw is for
+    // UE renders one view, so one panel shows it: the live panel. Another
+    // panel with the override draws Maya's own view and says why, until the
+    // live panel is closed, hidden or switched to another renderer.
+    MString livePanel_;
+    bool otherPanelWarned_ = false;
     // Interactive settle: the records hash of the last request sent without
     // warm-up, and whether its settled copy (with warm-up) went too.
     uint64_t lastRequestHash_ = 0;

@@ -1051,11 +1051,53 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
     hud_->setStatus(hudText);
 }
 
+namespace {
+// The panel still shows this override on screen.
+bool panelShowsOverride(const MString& panel, const MString& overrideName) {
+    int exists = 0;
+    MGlobal::executeCommand("modelEditor -exists \"" + panel + "\"", exists);
+    if (!exists) return false;
+    MString shown;
+    MGlobal::executeCommand("modelEditor -query -rendererOverrideName \"" + panel + "\"", shown);
+    if (shown != overrideName) return false;
+    int obscured = 0;
+    MGlobal::executeCommand("control -query -isObscured \"" + panel + "\"", obscured);
+    return !obscured;
+}
+}  // namespace
+
+// Whether this draw's panel is the live panel, taking that role when no
+// other panel holds it. A playblast always takes it: its frames must be UE's.
+bool LuvRenderOverride::takesLivePanel(const MString& destination) {
+    if (destination.length() == 0 || destination == livePanel_) return true;
+    if (MConditionMessage::getConditionState("playblasting") || livePanel_.length() == 0 ||
+        !panelShowsOverride(livePanel_, name())) {
+        livePanel_ = destination;
+        shownSeq_ = 0;  // the image held is the previous panel's view
+        lastRequestHash_ = 0;
+        settleSent_ = false;
+        return true;
+    }
+    return false;
+}
+
 MStatus LuvRenderOverride::setup(const MString& destination) {
     logDraw(destination);
     destination_ = destination;
     LuvSceneTracker::get().onDraw(LuvConnection::get().isConnected());
-    if (const MFrameContext* frame = getFrameContext()) exchangeWithUe(*frame);
+    if (!takesLivePanel(destination)) {
+        showImage_ = false;
+        hud_->setStatus("Live Unreal Viewport: UE is shown in " + livePanel_ +
+                        " only (one panel at a time); this panel draws Maya's view");
+        if (!otherPanelWarned_) {
+            otherPanelWarned_ = true;
+            MGlobal::displayWarning("Live Unreal Viewport: UE renders one view, so only " + livePanel_ +
+                                    " shows it. " + destination +
+                                    " draws Maya's own view until that panel is closed, hidden or set to another renderer.");
+        }
+    } else if (const MFrameContext* frame = getFrameContext()) {
+        exchangeWithUe(*frame);
+    }
 
     opCount_ = 0;
     const LuvSceneTracker& tracker = LuvSceneTracker::get();
