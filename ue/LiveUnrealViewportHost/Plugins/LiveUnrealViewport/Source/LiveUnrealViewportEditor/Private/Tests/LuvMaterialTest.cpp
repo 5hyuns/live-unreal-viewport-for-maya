@@ -215,4 +215,32 @@ bool FLuvMaterialInfoTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMaterialListTest, "LiveUnrealViewport.Material.List", LUV_TEST_FLAGS)
+bool FLuvMaterialListTest::RunTest(const FString&)
+{
+	// The default folder is /Game, searched with its subfolders.
+	const TArray<FString> All = LuvListMaterials(TEXT(""));
+	TestTrue(TEXT("/Game holds the red test material"), All.Contains(kRed));
+	TestTrue(TEXT("/Game holds the blue test material"), All.Contains(kBlue));
+	TArray<FString> Sorted = All;
+	Sorted.Sort();
+	TestEqual(TEXT("sorted by path"), All, Sorted);
+	for (const FString& Path : All)
+	{
+		TestTrue(*FString::Printf(TEXT("%s is under /Game"), *Path), Path.StartsWith(TEXT("/Game/")));
+	}
+
+	// A folder narrows the list; a trailing slash is the same folder.
+	const TArray<FString> Folder = LuvListMaterials(TEXT("/Game/LuvTests/Materials/"));
+	TestTrue(TEXT("folder holds the red test material"), Folder.Contains(kRed));
+	TestTrue(TEXT("folder is a part of /Game"), Folder.Num() > 0 && Folder.Num() <= All.Num());
+	for (const FString& Path : Folder)
+	{
+		TestTrue(*FString::Printf(TEXT("%s is under the folder"), *Path),
+			Path.StartsWith(TEXT("/Game/LuvTests/Materials/")));
+	}
+	TestEqual(TEXT("a folder without materials gives none"), LuvListMaterials(TEXT("/Game/NoSuchFolder")).Num(), 0);
+	return true;
+}
+
 #endif  // WITH_DEV_AUTOMATION_TESTS

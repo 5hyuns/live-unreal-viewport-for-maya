@@ -26,6 +26,7 @@
 #include "LuvIpcInclude.h"
 #include "LuvLog.h"
 #include "LuvMaterialPicker.h"
+#include "LuvMaterialSlots.h"
 #include "LuvMeshComponent.h"
 #include "LuvSceneReplica.h"
 #include "LuvWorldAdvance.h"
@@ -384,6 +385,7 @@ void FLuvSession::Tick(float DeltaTime)
 		Renderer->Poll();
 	}
 	PostMaterialPicks();
+	PostMaterialLists();
 
 	// Engine warm-up: the first playblast frame waits here while the world
 	// ticks (one tick per editor frame, by the fixed time step). Maya waits
@@ -594,6 +596,15 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			{
 				++CameraPulls;
 			}
+			else if (C->command == uint32(CommandKind::ListMaterials))
+			{
+				std::string_view Folder;
+				if (stringInRecord(Reader, Record, C->argument) && Reader.string(C->argument, Folder))
+				{
+					const FString Text = LuvProperties::ToString(Folder);
+					MaterialListFolders.Add(Text.IsEmpty() ? FString(TEXT("/Game")) : Text);
+				}
+			}
 			else if (C->command == uint32(CommandKind::LoadLevel))
 			{
 				std::string_view Path;
@@ -758,6 +769,36 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 		return;
 	}
 	RenderView(View);
+}
+
+// Answers each Command(ListMaterials) with the material and material
+// instance assets under its folder (subfolders too), sorted by path.
+void FLuvSession::PostMaterialLists()
+{
+	if (MaterialListFolders.Num() == 0 || !Status.bConnected)
+	{
+		MaterialListFolders.Reset();
+		return;
+	}
+	TArray<TPair<FString, FString>> Answers;
+	for (const FString& Folder : MaterialListFolders)
+	{
+		Answers.Emplace(Folder, FString::Join(LuvListMaterials(Folder), TEXT("\n")));
+	}
+	MaterialListFolders.Reset();
+	Server->postEvents([&Answers](RecordWriter& W)
+	{
+		for (const TPair<FString, FString>& Answer : Answers)
+		{
+			MaterialListEvent* E = W.begin<MaterialListEvent>();
+			if (E)
+			{
+				E->folder = W.appendString(ToUtf8(Answer.Key));
+				E->paths = W.appendString(ToUtf8(Answer.Value));
+			}
+			W.end(E);
+		}
+	});
 }
 
 void FLuvSession::PostMaterialPicks()

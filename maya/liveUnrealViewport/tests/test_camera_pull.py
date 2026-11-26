@@ -13,11 +13,17 @@ import uuid
 
 import maya.cmds as cmds
 
-from test_materials import commands
+from test_materials import commands as all_commands
 from test_meshes import FAKE_UE, PLUGIN, through_file, wait_until
 
 PULL_UE_CAMERA = 2
+LIST_MATERIALS = 4
 FOV_DEGREES = 60.0
+
+
+def commands(r):
+    """Commands of a request, without the material list asked for on connect."""
+    return [c for c in all_commands(r) if c[0] != LIST_MATERIALS]
 
 
 def ue_camera_matrix():

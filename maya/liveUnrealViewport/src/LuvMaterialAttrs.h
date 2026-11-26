@@ -77,6 +77,14 @@ MObject shadingGroupOfSlot(uint64_t slotId);
 void onMaterialPicked(uint64_t slotId, const std::string& path);
 void onMaterialInfo(uint64_t slotId, protocol::MaterialLoad result, const std::string& path,
                     std::vector<LuvParamValue> params);
+// UE's material list (Command ListMaterials): kept until the next one, the
+// callback is run. ueMaterials(): its paths; received(): whether one came.
+void onMaterialList(const std::string& folder, const std::string& paths);
+MStringArray ueMaterials();
+bool ueMaterialsReceived();
+// Drops the list: a new connection may be another editor.
+void forgetUeMaterials();
+
 // Shows the error once as a warning naming the group (again only when the
 // message changes).
 void onSlotError(uint64_t slotId, const std::string& message);

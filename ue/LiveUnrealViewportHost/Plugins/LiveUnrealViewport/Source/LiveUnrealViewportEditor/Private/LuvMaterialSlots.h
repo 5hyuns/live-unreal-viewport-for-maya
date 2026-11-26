@@ -31,6 +31,11 @@ struct FLuvMaterialInfo
 	TArray<FLuvParam> Params;  // the material's parameters with their defaults (Ok only)
 };
 
+// The object paths of the material and material instance assets under a
+// content folder ("" = /Game), subfolders too, sorted: the answer to
+// Command(ListMaterials).
+TArray<FString> LuvListMaterials(const FString& Folder);
+
 // An error (sent as NodeError for the slot) or a warning (sent as a Log event).
 struct FLuvSlotProblem
 {

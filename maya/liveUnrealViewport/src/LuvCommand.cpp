@@ -48,6 +48,8 @@ const char* kMaterialAttrs[] = {"-ma", "-materialAttrs"};
 const char* kPickMaterial[] = {"-pm", "-pickMaterial"};
 const char* kMaterialInfo[] = {"-mi", "-materialInfo"};
 const char* kMaterialCallback[] = {"-mcb", "-materialCallback"};
+const char* kListUeMaterials[] = {"-lum", "-listUeMaterials"};
+const char* kUeMaterials[] = {"-uem", "-ueMaterials"};
 const char* kDebugExtract[] = {"-dex", "-debugExtract"};
 const char* kFile[] = {"-f", "-file"};
 const char* kDebugTrack[] = {"-dtr", "-debugTrack"};
@@ -274,6 +276,8 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kPickMaterial[0], kPickMaterial[1], MSyntax::kString);
     syntax.addFlag(kMaterialInfo[0], kMaterialInfo[1], MSyntax::kString);
     syntax.addFlag(kMaterialCallback[0], kMaterialCallback[1], MSyntax::kString);
+    syntax.addFlag(kListUeMaterials[0], kListUeMaterials[1], MSyntax::kString);
+    syntax.addFlag(kUeMaterials[0], kUeMaterials[1]);
     syntax.addFlag(kDebugExtract[0], kDebugExtract[1], MSyntax::kString);
     syntax.addFlag(kFile[0], kFile[1], MSyntax::kString);
     syntax.addFlag(kDebugTrack[0], kDebugTrack[1], MSyntax::kString);
@@ -307,7 +311,15 @@ MStatus LuvCommand::doIt(const MArgList& args) {
             pid = findEditor(name, error);
         }
         if (error.empty()) error = connection.connect(pid);
-        if (error.empty()) materialAttrs::reset();  // UE answers every slot again
+        if (error.empty()) {
+            materialAttrs::reset();  // UE answers every slot again
+            materialAttrs::forgetUeMaterials();
+            // UE's materials, for matching shading groups to them by name.
+            // Starting the tracker clears its queue, so it starts first.
+            LuvSceneTracker& tracker = LuvSceneTracker::get();
+            if (!tracker.active()) tracker.start();
+            tracker.queueCommand(protocol::CommandKind::ListMaterials, 0, "");
+        }
         if (!error.empty()) MGlobal::displayWarning(MString("Live Unreal Viewport: ") + error.c_str());
         setResult(statusString());
         return MS::kSuccess;
@@ -524,6 +536,22 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         tracker.queueCommand(protocol::CommandKind::LoadLevel, 0, path.asUTF8());
         M3dView::scheduleRefreshAllViews();
         setResult(statusString());
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kListUeMaterials[0])) {
+        // Asks UE for the materials under a folder ("" = /Game); the answer
+        // replaces -ueMaterials and runs the material callback.
+        MString folder;
+        db.getFlagArgument(kListUeMaterials[0], 0, folder);
+        if (!LuvSceneTracker::get().active()) LuvSceneTracker::get().start();
+        LuvSceneTracker::get().queueCommand(protocol::CommandKind::ListMaterials, 0, folder.asUTF8());
+        if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
+        setResult(statusString());
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kUeMaterials[0])) {
+        // The last material list UE sent (empty before the first one).
+        setResult(materialAttrs::ueMaterials());
         return MS::kSuccess;
     }
     if (db.isFlagSet(kPullCamera[0])) {

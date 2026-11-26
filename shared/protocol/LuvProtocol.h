@@ -31,7 +31,7 @@ using u64 = std::uint64_t;
 // editor's project. 2.1: render settings carry view options (motion blur,
 // exposure, bloom and other post effects).
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 1;
+inline constexpr u16 kVersionMinor = 2;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -192,6 +192,7 @@ enum class RecordType : u16 {
     NodeError = 0x84,
     Log = 0x85,
     MaterialInfo = 0x86,  // 1.2
+    MaterialList = 0x87,  // 2.2
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -414,7 +415,9 @@ struct EngineActorRecord {
 };
 static_assert(sizeof(EngineActorRecord) == 32);
 
-enum class CommandKind : u32 { BakeToStaticMesh = 0, LoadLevel = 1, PullUeCamera = 2, OpenMaterialPicker = 3 };
+// ListMaterials (2.2): argument = content folder to search (empty = /Game);
+// UE answers with one MaterialList event.
+enum class CommandKind : u32 { BakeToStaticMesh = 0, LoadLevel = 1, PullUeCamera = 2, OpenMaterialPicker = 3, ListMaterials = 4 };
 
 struct CommandRecord {
     static constexpr RecordType kType = RecordType::Command;
@@ -526,6 +529,17 @@ struct MaterialInfoEvent {
     ArrayRef params;  // NamedParam
 };
 static_assert(sizeof(MaterialInfoEvent) == 40);
+
+// UE's answer to Command(ListMaterials): the material and material instance
+// assets under the folder asked for, as object paths (/Game/A/M_X.M_X), one
+// per line. Added in 2.2; older readers skip it.
+struct MaterialListEvent {
+    static constexpr RecordType kType = RecordType::MaterialList;
+    RecordHeader header;
+    StringRef folder;  // as asked
+    StringRef paths;   // '\n'-separated, no trailing newline
+};
+static_assert(sizeof(MaterialListEvent) == 24);
 
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;
@@ -907,6 +921,11 @@ inline bool validMaterialInfo(const RecordReader& rd, const RecordView& rv) {
     const auto* e = rv.as<MaterialInfoEvent>();
     return e && e->result <= u32(MaterialLoad::NotAMaterial) && stringInRecord(rd, rv, e->materialPath) &&
            readParams(rd, rv, e->params, [](const Param&) {});
+}
+
+inline bool validMaterialList(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<MaterialListEvent>();
+    return e && stringInRecord(rd, rv, e->folder) && stringInRecord(rd, rv, e->paths);
 }
 
 // A Light passes when its type is known, its numbers are finite (intensity

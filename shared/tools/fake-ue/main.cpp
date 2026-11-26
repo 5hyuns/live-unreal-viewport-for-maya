@@ -22,6 +22,11 @@
 //                   after the Nth request, forget every mesh topology once, so
 //                   the next MeshFrame of each mesh asks for it again (tests)
 //   --picked-path P answer Command(OpenMaterialPicker) with MaterialPicked(slot, P)
+//   --material-list L
+//                   answer Command(ListMaterials) with MaterialList: L is a
+//                   comma-separated list of object paths (default: the four
+//                   /Game/LuvTests/Materials test materials); only those under
+//                   the folder asked for are listed
 //   --ue-camera M   answer Command(PullUeCamera) with UeCamera; M is 17
 //                   comma-separated numbers: the camera world matrix (Maya
 //                   convention, row by row) and the horizontal FOV in degrees
@@ -136,6 +141,21 @@ int wmain(int argc, wchar_t** argv) {
     long long busyAfter = args.num(L"--busy-after", 0);
     long long stallAfter = args.num(L"--stall-after", 0);
     const std::string pickedPath = tools::narrow(args.str(L"--picked-path"));
+    std::vector<std::string> materialList;
+    {
+        std::string all = tools::narrow(args.str(L"--material-list"));
+        if (all.empty())
+            all = "/Game/LuvTests/Materials/M_LuvTestRed.M_LuvTestRed,/Game/LuvTests/Materials/M_LuvTestGreen.M_LuvTestGreen,"
+                  "/Game/LuvTests/Materials/M_LuvTestBlue.M_LuvTestBlue,/Game/LuvTests/Materials/M_LuvTestParams.M_LuvTestParams";
+        size_t start = 0;
+        while (start <= all.size()) {
+            const size_t comma = all.find(',', start);
+            const std::string item = all.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!item.empty()) materialList.push_back(item);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
     std::vector<double> ueCamera;
     {
         std::string text = tools::narrow(args.str(L"--ue-camera"));
@@ -219,6 +239,7 @@ int wmain(int argc, wchar_t** argv) {
         double mayaFrame = 0.0;
         std::vector<SlotEcho> slots;
         std::vector<u64> picks;
+        std::vector<std::string> listFolders;  // one MaterialList answer each
         int cameraPulls = 0;
         std::vector<std::string> recordProblems;
         std::vector<tools::LightSpec> lights;
@@ -251,6 +272,11 @@ int wmain(int argc, wchar_t** argv) {
             if (const auto* c = rv.as<CommandRecord>()) {
                 if (c->command == u32(CommandKind::OpenMaterialPicker)) picks.push_back(c->targetId);
                 if (c->command == u32(CommandKind::PullUeCamera)) ++cameraPulls;
+                if (c->command == u32(CommandKind::ListMaterials)) {
+                    std::string_view folder;
+                    if (stringInRecord(rd, rv, c->argument) && rd.string(c->argument, folder))
+                        listFolders.emplace_back(folder.empty() ? std::string("/Game") : std::string(folder));
+                }
             }
             if (const auto* v = rv.as<ViewRecord>()) {
                 width = v->width;
@@ -292,7 +318,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!quiet) printf("  forgot every topology\n");
         }
         const bool anyEvents =
-            !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) ||
+            !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) || !listFolders.empty() ||
                                (cameraPulls > 0 && !ueCamera.empty());
         auto postEvents = [&] {
             if (!anyEvents) return;
@@ -315,6 +341,18 @@ int wmain(int argc, wchar_t** argv) {
                         err->message = w.appendString("material not found: " + slot.path);
                     }
                     w.end(err);
+                }
+                for (const std::string& folder : listFolders) {
+                    std::string joined;
+                    const std::string prefix = folder.back() == '/' ? folder : folder + "/";
+                    for (const std::string& p : materialList)
+                        if (p.compare(0, prefix.size(), prefix) == 0) joined += (joined.empty() ? "" : "\n") + p;
+                    auto* e = w.begin<MaterialListEvent>();
+                    if (e) {
+                        e->folder = w.appendString(folder);
+                        e->paths = w.appendString(joined);
+                    }
+                    w.end(e);
                 }
                 if (!pickedPath.empty())
                     for (u64 slot : picks) {

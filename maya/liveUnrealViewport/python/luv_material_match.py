@@ -1,0 +1,145 @@
+"""Matching Maya shading groups to UE materials by name.
+
+Pure Python (no Maya), so the rules can be tested on their own. A Maya group
+is described by its name and its surface shader's name; UE materials by their
+object paths (/Game/Chars/MI_Skin.MI_Skin). Names are compared as keys:
+
+  Maya:  drop the namespace (hero:skin_SG -> skin_SG), one trailing SG, _SG,
+         _MAT, _MTL, _Shader or _SHD, one leading M_, MI_, MAT_ or MTL_
+  UE:    the asset name without a leading M_, MI_, MIC_ or MAT_ and a trailing
+         _Mat or _Inst
+  both:  lower case, without '_', '-', '.' and spaces
+
+A UE material is a candidate when its key equals the key of the group's name
+or of its shader's name. Candidates are ranked (first wins):
+  1. under the folder hint given for the group's namespace
+  2. its asset name equals the group's or shader's name without namespace
+     (case and all)
+  3. a material instance (MI_/MIC_) before a material
+  4. matched through the group's name before the shader's name
+  5. the shorter path, then alphabetical
+"""
+import re
+
+MAYA_SUFFIXES = ("_sg", "sg", "_mat", "_mtl", "_shader", "_shd")
+MAYA_PREFIXES = ("mi_", "m_", "mat_", "mtl_")
+UE_PREFIXES = ("mic_", "mi_", "m_", "mat_")
+UE_SUFFIXES = ("_mat", "_inst")
+_SEPARATORS = re.compile(r"[_\-.\s]+")
+
+AUTO, AMBIGUOUS, NONE, MANUAL = "auto", "auto-ambiguous", "none", "manual"
+
+
+def strip_namespace(name):
+    return name.rsplit("|", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _drop_prefix(lower, prefixes):
+    for p in prefixes:
+        if lower.startswith(p) and len(lower) > len(p):
+            return lower[len(p):]
+    return lower
+
+
+def _drop_suffix(lower, suffixes):
+    for s in suffixes:
+        if lower.endswith(s) and len(lower) > len(s):
+            return lower[:-len(s)]
+    return lower
+
+
+def _squash(text):
+    return _SEPARATORS.sub("", text)
+
+
+def maya_key(name):
+    lower = strip_namespace(name).lower()
+    lower = _drop_suffix(lower, MAYA_SUFFIXES)
+    lower = _drop_prefix(lower, MAYA_PREFIXES)
+    return _squash(lower)
+
+
+def asset_name(path):
+    """/Game/A/MI_Skin.MI_Skin -> MI_Skin"""
+    tail = path.rsplit("/", 1)[-1]
+    return tail.split(".", 1)[0]
+
+
+def ue_key(path):
+    lower = asset_name(path).lower()
+    lower = _drop_prefix(lower, UE_PREFIXES)
+    lower = _drop_suffix(lower, UE_SUFFIXES)
+    return _squash(lower)
+
+
+def is_instance(path):
+    return asset_name(path).lower().startswith(("mi_", "mic_"))
+
+
+def namespace_of(name):
+    """hero:body:skin_SG -> hero:body (empty without a namespace)."""
+    short = name.rsplit("|", 1)[-1]
+    return short.rsplit(":", 1)[0] if ":" in short else ""
+
+
+class Index(object):
+    """UE materials grouped by key, built once per material list."""
+
+    def __init__(self, paths):
+        self.paths = list(paths)
+        self.by_key = {}
+        for p in self.paths:
+            self.by_key.setdefault(ue_key(p), []).append(p)
+
+    def candidates(self, group, shader="", folder=""):
+        """Ranked candidate paths for a group (best first)."""
+        seen = {}
+        for via, name in ((0, group), (1, shader)):
+            if not name:
+                continue
+            for p in self.by_key.get(maya_key(name), ()):
+                if p not in seen or via < seen[p][0]:
+                    seen[p] = (via, strip_namespace(name))
+        if not seen:
+            return []
+        folder = folder.rstrip("/") + "/" if folder else ""
+
+        def rank(path):
+            via, plain = seen[path]
+            return (
+                0 if folder and path.startswith(folder) else 1,
+                0 if asset_name(path) == plain else 1,
+                0 if is_instance(path) else 1,
+                via,
+                len(path),
+                path,
+            )
+
+        return sorted(seen, key=rank)
+
+    def match(self, group, shader="", folder=""):
+        """(status, path or '', candidates)."""
+        found = self.candidates(group, shader, folder)
+        if not found:
+            return NONE, "", []
+        return (AUTO if len(found) == 1 else AMBIGUOUS), found[0], found
+
+
+def parse_folder_hints(entries):
+    """['hero=/Game/Chars/Hero', ...] -> {'hero': '/Game/Chars/Hero'}"""
+    hints = {}
+    for e in entries or ():
+        if "=" in e:
+            ns, folder = e.split("=", 1)
+            hints[ns.strip()] = folder.strip()
+    return hints
+
+
+def folder_for(group, hints):
+    """The hint of the group's namespace, or of the nearest enclosing one."""
+    ns = namespace_of(group)
+    while ns:
+        if ns in hints:
+            return hints[ns]
+        ns = ns.rsplit(":", 1)[0] if ":" in ns else ""
+    return hints.get("", "")

@@ -21,6 +21,8 @@ REQUIRED = [
     "maya/LiveUnrealViewport/plug-ins/shaders/luvManipComposite.fx",
     "maya/LiveUnrealViewport/plug-ins/shaders/luvManipComposite.ogsfx",
     "maya/LiveUnrealViewport/scripts/luv_materials.py",
+    "maya/LiveUnrealViewport/scripts/luv_material_match.py",
+    "maya/LiveUnrealViewport/scripts/luv_material_sync.py",
     "maya/LiveUnrealViewport/scripts/luv_menu.py",
     "maya/LiveUnrealViewport/scripts/luv_panel.py",
     "ue/LiveUnrealViewport/LiveUnrealViewport.uplugin",

@@ -73,6 +73,10 @@ void readUeEvents(ipc::ClientSession& client) {
             });
             materialAttrs::onMaterialInfo(info->slotId, MaterialLoad(info->result), std::string(path),
                                           std::move(params));
+        } else if (const auto* list = rv.as<MaterialListEvent>()) {
+            std::string_view folder, paths;
+            if (validMaterialList(rd, rv) && rd.string(list->folder, folder) && rd.string(list->paths, paths))
+                materialAttrs::onMaterialList(std::string(folder), std::string(paths));
         } else if (const auto* log = rv.as<LogEvent>()) {
             std::string_view text;
             if (rd.string(log->message, text)) showUeLog(LogLevel(log->level), text);

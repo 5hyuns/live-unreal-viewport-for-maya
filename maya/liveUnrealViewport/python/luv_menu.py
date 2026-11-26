@@ -166,9 +166,14 @@ def install():
         else:
             label, fn = item
             cmds.menuItem(label=label, parent=MENU, command=lambda *_, f=fn: f())
+    import luv_material_sync
+    luv_material_sync.install()
     return MENU
 
 
 def remove():
     if cmds.menu(MENU, exists=True):
         cmds.deleteUI(MENU, menu=True)
+    import sys
+    if "luv_material_sync" in sys.modules:
+        sys.modules["luv_material_sync"].uninstall()

@@ -96,6 +96,7 @@ private:
 	void RenderView(FLuvViewRequest& View);
 	// Sends MaterialPicked for every pick made in the material picker.
 	void PostMaterialPicks();
+	void PostMaterialLists();
 	// Playblast lockstep: waits until Maya's next request is queued; leaves
 	// the playblast state when none comes within FLuvPlayblast::kIdleSeconds.
 	void WaitForNextPlayblastRequest();
@@ -112,6 +113,7 @@ private:
 	TUniquePtr<FLuvSceneReplica> Replica;
 	TUniquePtr<FLuvWorldAdvance> WorldAdvance;
 	TUniquePtr<FLuvMaterialPicker> MaterialPicker;
+	TArray<FString> MaterialListFolders;  // Command(ListMaterials) not answered yet
 	TQueue<FIoEvent, EQueueMode::Spsc> IoEvents;
 	FEvent* IoEventQueued = nullptr;  // triggered by the IO thread after each Enqueue
 

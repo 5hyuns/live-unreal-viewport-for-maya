@@ -583,6 +583,33 @@ TEST_CASE("records: MaterialInfo round-trips with each load result") {
     }
 }
 
+TEST_CASE("records: MaterialList round-trips; a string outside the record fails it") {
+    auto block = makeBlock(4096);
+    RecordWriter w(block.data(), u32(block.size()), 0);
+    auto* e = w.begin<MaterialListEvent>();
+    REQUIRE(e);
+    e->folder = w.appendString("/Game");
+    e->paths = w.appendString("/Game/A/M_X.M_X\n/Game/B/MI_Y.MI_Y");
+    w.end(e);
+    REQUIRE(w.ok());
+
+    RecordReader rd(block.data(), w.used(), 0, w.recordCount());
+    RecordView rv;
+    REQUIRE(rd.next(rv));
+    const auto* r = rv.as<MaterialListEvent>();
+    REQUIRE(r);
+    CHECK(validMaterialList(rd, rv));
+    std::string_view folder, paths;
+    REQUIRE(rd.string(r->folder, folder));
+    REQUIRE(rd.string(r->paths, paths));
+    CHECK(folder == "/Game");
+    CHECK(paths == "/Game/A/M_X.M_X\n/Game/B/MI_Y.MI_Y");
+
+    auto* bad = const_cast<MaterialListEvent*>(r);
+    bad->paths.offset = u32(w.used()) + 64;
+    CHECK_FALSE(validMaterialList(rd, rv));
+}
+
 TEST_CASE("records: a reader without MaterialInfo skips it and reads the next event") {
     auto block = makeBlock(4096);
     RecordWriter w(block.data(), u32(block.size()), 0);

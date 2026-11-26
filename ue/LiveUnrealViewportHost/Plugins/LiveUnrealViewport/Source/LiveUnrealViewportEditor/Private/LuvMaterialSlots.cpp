@@ -1,5 +1,7 @@
 #include "LuvMaterialSlots.h"
 
+#include "AssetRegistry/IAssetRegistry.h"
+
 #include "Engine/Texture.h"
 #include "LuvLog.h"
 #include "MaterialDomain.h"
@@ -296,4 +298,25 @@ void FLuvMaterialSlots::AddReferencedObjects(FReferenceCollector& Collector)
 		Collector.AddReferencedObject(Pair.Value.Instance);
 	}
 	Collector.AddReferencedObject(LoadedDefault);
+}
+
+TArray<FString> LuvListMaterials(const FString& Folder)
+{
+	FString PackagePath = Folder;
+	PackagePath.RemoveFromEnd(TEXT("/"));
+	FARFilter Filter;
+	Filter.PackagePaths.Add(FName(PackagePath.IsEmpty() ? TEXT("/Game") : *PackagePath));
+	Filter.bRecursivePaths = true;
+	Filter.ClassPaths.Add(UMaterial::StaticClass()->GetClassPathName());
+	Filter.ClassPaths.Add(UMaterialInstanceConstant::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().GetAssets(Filter, Assets);
+	TArray<FString> Paths;
+	for (const FAssetData& Asset : Assets)
+	{
+		Paths.Add(Asset.GetObjectPathString());
+	}
+	Paths.Sort();
+	return Paths;
 }

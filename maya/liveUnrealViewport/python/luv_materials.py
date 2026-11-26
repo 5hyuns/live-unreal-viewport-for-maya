@@ -13,6 +13,8 @@ view on top of it.
 """
 import maya.cmds as cmds
 
+import luv_material_sync
+
 KINDS = ("scalar", "vector", "texture", "switch")
 SCALAR, VECTOR, TEXTURE, SWITCH = range(4)
 PLUGIN = "liveUnrealViewport"
@@ -210,9 +212,9 @@ class MaterialModel(object):
         return sg
 
     def clear(self, sg):
-        """Back to UE's default material with the shader's base color."""
-        if cmds.attributeQuery("luvUeMaterial", node=sg, exists=True):
-            cmds.setAttr(sg + ".luvUeMaterial", "", type="string")
+        """Back to UE's default material with the shader's base color (kept
+        so: the automatic match leaves the group alone)."""
+        luv_material_sync.set_manual(sg, "")
         for index, _, _, _ in self._entries(sg):
             cmds.removeMultiInstance("%s.luvUeParams[%d]" % (sg, index), b=True)
 
@@ -299,7 +301,7 @@ def _window_class():
             if self._job is None:
                 self._job = cmds.scriptJob(event=["SelectionChanged", self.refresh], protected=True)
             try:
-                cmds.liveUnrealViewport(materialCallback="import luv_materials; luv_materials._on_material_event()")
+                cmds.liveUnrealViewport(materialCallback=luv_material_sync.CALLBACK)
             except RuntimeError:
                 pass
             super(_MaterialWindow, self).showEvent(event)
@@ -308,10 +310,6 @@ def _window_class():
             if self._job is not None and cmds.scriptJob(exists=self._job):
                 cmds.scriptJob(kill=self._job, force=True)
             self._job = None
-            try:
-                cmds.liveUnrealViewport(materialCallback="")
-            except RuntimeError:
-                pass
             super(_MaterialWindow, self).closeEvent(event)
 
         def selected_group(self):

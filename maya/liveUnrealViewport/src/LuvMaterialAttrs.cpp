@@ -230,6 +230,42 @@ void onMaterialInfo(uint64_t slotId, MaterialLoad result, const std::string& pat
     notify();
 }
 
+namespace {
+struct MaterialList {
+    bool received = false;
+    std::vector<std::string> paths;
+};
+MaterialList& materialList() {
+    static MaterialList list;
+    return list;
+}
+}  // namespace
+
+void onMaterialList(const std::string& /*folder*/, const std::string& paths) {
+    MaterialList& list = materialList();
+    list.received = true;
+    list.paths.clear();
+    size_t start = 0;
+    while (start < paths.size()) {
+        const size_t end = paths.find('\n', start);
+        const std::string line = paths.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!line.empty()) list.paths.push_back(line);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    notify();
+}
+
+MStringArray ueMaterials() {
+    MStringArray out;
+    for (const std::string& p : materialList().paths) out.append(MString(p.c_str()));
+    return out;
+}
+
+bool ueMaterialsReceived() { return materialList().received; }
+
+void forgetUeMaterials() { materialList() = MaterialList{}; }
+
 void onSlotError(uint64_t slotId, const std::string& message) {
     SlotState& s = states()[slotId];
     if (s.lastError == message) return;

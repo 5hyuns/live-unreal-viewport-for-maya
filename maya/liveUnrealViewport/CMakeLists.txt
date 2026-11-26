@@ -41,5 +41,5 @@ add_custom_command(TARGET liveUnrealViewport POST_BUILD
 set(LUV_MODULE_DIR "maya/LiveUnrealViewport")
 install(TARGETS liveUnrealViewport RUNTIME DESTINATION "${LUV_MODULE_DIR}/plug-ins" LIBRARY DESTINATION "${LUV_MODULE_DIR}/plug-ins")
 install(DIRECTORY shaders/ DESTINATION "${LUV_MODULE_DIR}/plug-ins/shaders")
-install(FILES python/luv_materials.py python/luv_menu.py python/luv_panel.py DESTINATION "${LUV_MODULE_DIR}/scripts")
+install(FILES python/luv_materials.py python/luv_material_match.py python/luv_material_sync.py python/luv_menu.py python/luv_panel.py DESTINATION "${LUV_MODULE_DIR}/scripts")
 install(FILES LiveUnrealViewport.mod DESTINATION "maya")
