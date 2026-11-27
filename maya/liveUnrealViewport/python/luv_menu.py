@@ -142,15 +142,54 @@ def bake_selection():
     return ids
 
 
+def _panel_camera():
+    panel = cmds.getPanel(withFocus=True)
+    if panel and cmds.getPanel(typeOf=panel) == "modelPanel":
+        return cmds.modelEditor(panel, query=True, camera=True)
+    return None
+
+
 def pull_camera(camera=None):
-    if camera is None:
-        panel = cmds.getPanel(withFocus=True)
-        if panel and cmds.getPanel(typeOf=panel) == "modelPanel":
-            camera = cmds.modelEditor(panel, query=True, camera=True)
+    camera = camera or _panel_camera()
     if not camera:
         cmds.warning("Live Unreal Viewport: no camera to pull to")
         return None
     return cmds.liveUnrealViewport(pullCamera=camera)
+
+
+def focus_on_selection(camera=None, targets=None):
+    """Sets the camera's Focus Distance (the panel's camera by default) to
+    the depth of the targets' bounding box center (the selection by
+    default), measured along the camera's view axis, so UE's depth of field
+    keeps them sharp. Returns the distance, or None."""
+    camera = camera or _panel_camera()
+    if not camera:
+        cmds.warning("Live Unreal Viewport: no camera to focus")
+        return None
+    if cmds.nodeType(camera) != "camera":
+        shapes = cmds.listRelatives(camera, shapes=True, type="camera", fullPath=True) or []
+        if not shapes:
+            cmds.warning("Live Unreal Viewport: %s is not a camera" % camera)
+            return None
+        camera = shapes[0]
+    targets = targets if targets is not None else cmds.ls(selection=True)
+    if not targets:
+        cmds.warning("Live Unreal Viewport: select what the camera should keep sharp")
+        return None
+    box = cmds.exactWorldBoundingBox(targets)
+    center = [(box[i] + box[i + 3]) * 0.5 for i in range(3)]
+    m = cmds.xform(cmds.listRelatives(camera, parent=True, fullPath=True)[0], query=True, worldSpace=True,
+                   matrix=True)
+    axis = [-m[8], -m[9], -m[10]]  # a camera looks down its local -Z
+    length = sum(a * a for a in axis) ** 0.5 or 1.0
+    depth = sum((center[i] - m[12 + i]) * axis[i] for i in range(3)) / length
+    if depth <= 0.0:
+        cmds.warning("Live Unreal Viewport: the selection is behind the camera")
+        return None
+    cmds.setAttr(camera + ".focusDistance", depth)
+    if not cmds.getAttr(camera + ".depthOfField"):
+        print("Live Unreal Viewport: focus distance set; turn on the camera's Depth of Field to see it in UE")
+    return depth
 
 
 def live_panel():
@@ -213,6 +252,7 @@ ITEMS = [
     ("Create Engine Actor", create_engine_actor),
     ("Pick Engine Actor Asset in UE...", pick_engine_actor_asset),
     ("Pull UE Camera to This Panel's Camera", pull_camera),
+    ("Focus Camera on Selection", focus_on_selection),
     ("Bake Selection to Static Mesh", bake_selection),
     None,
     ("Collision On for Selection", lambda: set_mesh_flag("luvCollision", True)),
