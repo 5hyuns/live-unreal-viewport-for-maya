@@ -7,8 +7,9 @@ Started by tools/check-installer.ps1. Writes result.json with one
 true/false per check.
 
 Environment: LUV_GUI_OUT (output folder), LUV_GUI_SCRIPT, LUV_INSTALLED_MODULE
-(the installed module folder), LUV_EDITOR_PID (optional: the editor to
-connect to; other editors may serve too).
+(the installed module folder), LUV_INSTALLED_VERSION (the version the
+installer recorded), LUV_EDITOR_PID (optional: the editor to connect to;
+other editors may serve too).
 """
 import json
 import os
@@ -56,6 +57,9 @@ def run():
         path = cmds.pluginInfo("liveUnrealViewport", query=True, path=True)
         RESULT["pluginPath"] = path
         check("plug-in from the installed module", os.path.normcase(os.path.normpath(path)).startswith(MODULE))
+        version = cmds.pluginInfo("liveUnrealViewport", query=True, version=True)
+        RESULT["pluginVersion"] = version
+        check("plug-in version as installed", version == os.environ.get("LUV_INSTALLED_VERSION"))
         check("menu exists", cmds.menu("luvMainMenu", exists=True))
         import luv_menu
         RESULT["menuModule"] = luv_menu.__file__

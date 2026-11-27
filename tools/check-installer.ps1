@@ -7,7 +7,8 @@
 #  3. opens a blank UE project that takes the installed plugin from the
 #     stand-in engine's Marketplace folder (AdditionalPluginDirectories) and
 #     starts Maya with MAYA_APP_DIR set to the sandbox and nothing else:
-#     tests/gui/install_check.py checks the plug-in loads by itself and connects
+#     tests/gui/install_check.py checks the plug-in loads by itself, has the
+#     installed version and connects
 #  4. uninstalls and checks everything is gone and the other preference stays
 #   tools/check-installer.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore]
 # Results in build/installer-check/. Exit code 0 on a pass.
@@ -57,6 +58,9 @@ Check 'auto-load preference once' (@($prefs | Where-Object { $_ -match '\\"liveU
 Check 'other preference kept' ($prefs -contains $otherPref)
 Check 'guide, notices, uninstaller, manifest' ((Test-Path "$prog\user-guide.md") -and (Test-Path "$prog\THIRD_PARTY_NOTICES.txt") -and
   (Test-Path "$prog\uninstall.ps1") -and (Test-Path "$prog\install.json"))
+$installed = (Get-Content "$prog\install.json" -Raw | ConvertFrom-Json).version
+Check 'manifest version is the UE plugin version' ($installed -and
+  ($installed -eq (Get-Content "$plugin\LiveUnrealViewport.uplugin" -Raw | ConvertFrom-Json).VersionName))
 
 # A blank project that finds the plugin only in the stand-in engine folder.
 New-Item -ItemType Directory -Force (Join-Path $proj 'Content\LuvTests') | Out-Null
@@ -84,6 +88,7 @@ try {
   $env:LUV_EDITOR_PID = "$($ue.Id)"  # other editors may be running
   $env:LUV_GUI_SCRIPT = Join-Path $gui 'install_check.py'
   $env:LUV_INSTALLED_MODULE = $module
+  $env:LUV_INSTALLED_VERSION = "$installed"
   $env:MAYA_VP2_DEVICE_OVERRIDE = $Device
   $env:MAYA_NO_HOME = '1'
   $env:MAYA_DISABLE_CIP = '1'

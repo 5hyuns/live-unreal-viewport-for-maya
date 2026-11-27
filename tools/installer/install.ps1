@@ -105,11 +105,24 @@ function Get-DefaultMayaAppDir {
 }
 
 # Maya rewrites its plug-in preferences when it quits and holds the plug-in
-# file open; a running editor holds the UE plugin's files.
-function Wait-ProgramsClosed([string]$engine) {
+# file open; a running editor holds the UE plugin's files. A running Maya
+# matters only when the Maya user folder is the user's own one (Documents\maya
+# or MAYA_APP_DIR): Maya does not touch another folder given with -MayaAppDir.
+function Test-OwnMayaAppDir([string]$mayaApp) {
+  if (-not $mayaApp) { return $true }
+  $full = [IO.Path]::GetFullPath($mayaApp).TrimEnd('\')
+  $own = @((Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'maya'))
+  if ($env:MAYA_APP_DIR) { $own += $env:MAYA_APP_DIR }
+  foreach ($dir in $own) {
+    if ([string]::Equals($full, [IO.Path]::GetFullPath($dir).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+function Wait-ProgramsClosed([string]$engine, [string]$mayaApp) {
   while ($true) {
     $running = @()
-    if (Get-Process maya -ErrorAction SilentlyContinue) { $running += 'Maya' }
+    if ((Test-OwnMayaAppDir $mayaApp) -and (Get-Process maya -ErrorAction SilentlyContinue)) { $running += 'Maya' }
     $editors = Get-Process UnrealEditor, UnrealEditor-Cmd -ErrorAction SilentlyContinue |
       Where-Object { $engine -and $_.Path -and $_.Path.StartsWith($engine, [StringComparison]::OrdinalIgnoreCase) }
     if ($editors) { $running += "Unreal Editor $UeVersion" }
@@ -155,7 +168,7 @@ if ($Uninstall) {
     Request-Elevation (@('-Uninstall', '-InstallDir', "`"$InstallDir`"") + $(if ($Quiet) { '-Quiet' }))
   }
   if (-not $Quiet -and (Show-Message "Remove $ProductName (Maya module and UE plugin)?" 'Question' 'YesNo') -ne 'Yes') { exit 1 }
-  Wait-ProgramsClosed $manifest.engineDir
+  Wait-ProgramsClosed $manifest.engineDir $manifest.mayaAppDir
   Remove-Files $manifest
   if ($manifest.registered) { (Get-Hklm64).DeleteSubKeyTree($UninstallKey, $false) }
   # The running script lives in the install folder: remove the rest now, the folder after exit.
@@ -186,7 +199,7 @@ $intro = "This installs $ProductName for Maya $MayaVersion and Unreal Engine $Ue
   "UE plugin:  $marketplace\LiveUnrealViewport`nMaya module:  $MayaAppDir\modules`n`n" +
   "Maya and Unreal Editor must be closed." + $(if (-not $mayaFound) { "`n`nNote: Maya $MayaVersion was not found in its default folder; the module is installed anyway." })
 if ((Show-Message $intro 'Information' 'OKCancel') -notin @('OK')) { exit 1 }
-Wait-ProgramsClosed $EngineDir
+Wait-ProgramsClosed $EngineDir $MayaAppDir
 
 $work = Join-Path $env:TEMP "luv-install-$PID"
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
