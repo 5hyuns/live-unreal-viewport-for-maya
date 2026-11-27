@@ -34,6 +34,8 @@ struct LuvSettings {
     uint32_t viewFlags = 0;
     float exposureCompensation = 0.0f;  // EV, with auto exposure
     float fixedEv100 = 1.0f;            // without (UE's editor viewport default)
+    // The camera's shutter angle sets UE's motion blur amount (off: the level's).
+    bool shutterFromCamera = false;
 
     static LuvSettings load();
     static void saveRenderWarmup(uint32_t value);

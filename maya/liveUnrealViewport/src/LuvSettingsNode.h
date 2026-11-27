@@ -8,7 +8,8 @@
 // Normal, Depth), and the view options UE renders with: motionBlur,
 // autoExposure, exposureCompensation (EV, with auto exposure), fixedEv100
 // (without), bloom, lensFlares, vignette, fog, ambientOcclusion, filmGrain
-// (all on by default: the level's own look).
+// (all on by default: the level's own look), and shutterFromCamera (off by
+// default: on, the camera's shutter angle sets UE's motion blur amount).
 #pragma once
 
 #include <maya/MObject.h>
@@ -24,7 +25,7 @@ public:
     static const MString kTypeName;
     static MObject aLevelPath, aScreenPercentage, aRenderWarmup, aEngineWarmup, aSendLights, aLightIntensityScale,
         aOutputMode, aMotionBlur, aAutoExposure, aExposureCompensation, aFixedEv100, aBloom, aLensFlares, aVignette,
-        aFog, aAmbientOcclusion, aFilmGrain;
+        aFog, aAmbientOcclusion, aFilmGrain, aShutterFromCamera;
 
     static void* creator() { return new LuvSettingsNode(); }
     static MStatus initialize();

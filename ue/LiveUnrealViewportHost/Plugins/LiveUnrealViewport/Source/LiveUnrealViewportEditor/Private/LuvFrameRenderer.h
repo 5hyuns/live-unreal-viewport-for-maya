@@ -59,6 +59,9 @@ struct FLuvViewRequest
 	float FStop = 5.6f;
 	float FocusDistance = 500.0f;  // cm
 	float SensorWidthMm = 36.0f;
+	// Camera shutter in degrees: motion blur amount = ShutterAngle / 360.
+	// 0 keeps the level's amount.
+	float ShutterAngle = 0.0f;
 	// Game-thread time spent applying the requests this frame shows (ms).
 	double ApplyMs = 0.0;
 };

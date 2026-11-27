@@ -79,8 +79,8 @@ bool writeViewRecords(RecordWriter& w, const MHWRender::MFrameContext& frame, co
         w.end<TimeRecord>(nullptr);
     }
 
+    const LuvSettings settings = LuvSettings::load();
     if (auto* r = w.begin<RenderSettingsRecord>()) {
-        const LuvSettings settings = LuvSettings::load();
         r->screenPercentage = settings.screenPercentage;
         r->warmupCount = options.warmupCount;
         r->outputMode = settings.outputMode;
@@ -103,6 +103,8 @@ bool writeViewRecords(RecordWriter& w, const MHWRender::MFrameContext& frame, co
             c->fStop = camera.fStop();
             c->focusDistance = camera.focusDistance();
             c->flags = camera.isDepthOfField() ? uint32_t(kCameraDepthOfField) : 0u;
+            // Maya keeps the angle in radians.
+            c->shutterAngle = settings.shutterFromCamera ? float(camera.shutterAngle() * 180.0 / 3.14159265358979323846) : 0.0f;
             w.end(c);
             warnDefaultFocus(cameraPath, camera);
         } else {

@@ -36,7 +36,7 @@ The viewport now shows UE's render from Maya's camera. **Stop Live** puts every 
 
 Below the button the panel has three folding sections of scene settings (§9; the first change makes the scene's `luvSettings` node, starting from the values in use until then), and a fourth, **Not in Unreal**, listing what UE does not get (§3):
 
-- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns everything back on. The options apply to playblasts too.
+- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Shutter from camera* sets the motion blur amount from the Maya camera's *Shutter Angle* (angle / 360: 180 degrees is UE's 0.5, Maya's default 144 is 0.4) instead of the level's amount; it applies to every camera you look through and to playblasts. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns everything back on and *Shutter from camera* off. The options apply to playblasts too.
 - **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
 - **Scene:** Maya lights on or off, light intensity scale, the UE level with *Open*.
 
@@ -124,6 +124,7 @@ The Live Panel's sections (§2) edit the scene's `luvSettings` node; `liveUnreal
 | `autoExposure` | on | The level's auto exposure; off uses `fixedEv100` |
 | `exposureCompensation` | 0 | EV added to the auto exposure |
 | `fixedEv100` | 1 | Exposure without auto exposure (higher is darker) |
+| `shutterFromCamera` | off | On: the camera's *Shutter Angle* sets UE's motion blur amount; off: the level's amount |
 
 ## 10. UE console variables
 

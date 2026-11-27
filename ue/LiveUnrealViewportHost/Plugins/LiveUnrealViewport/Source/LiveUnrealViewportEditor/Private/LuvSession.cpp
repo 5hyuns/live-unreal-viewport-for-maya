@@ -631,6 +631,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			View.FStop = float(Lens->fStop);
 			View.FocusDistance = float(Lens->focusDistance);
 			View.SensorWidthMm = float(Lens->filmBackWidth);
+			View.ShutterAngle = FMath::IsFinite(Lens->shutterAngle) ? Lens->shutterAngle : 0.0f;
 		}
 		if (const ViewRecord* V = Record.as<ViewRecord>())
 		{

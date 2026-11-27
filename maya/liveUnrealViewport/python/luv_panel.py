@@ -37,6 +37,8 @@ SETTINGS = (
     ("fog", bool, True, None),
     ("ambientOcclusion", bool, True, None),
     ("filmGrain", bool, True, None),
+    # Off: the level's motion blur amount; on: the camera's shutter angle.
+    ("shutterFromCamera", bool, False, None),
 )
 
 # The effect switches of the Unreal View section: attribute, label.
@@ -49,7 +51,8 @@ EFFECTS = (
     ("ambientOcclusion", "Ambient occlusion"),
     ("filmGrain", "Film grain"),
 )
-VIEW_SETTINGS = [n for n, _ in EFFECTS] + ["autoExposure", "exposureCompensation", "fixedEv100"]
+VIEW_SETTINGS = [n for n, _ in EFFECTS] + ["autoExposure", "exposureCompensation", "fixedEv100",
+                                           "shutterFromCamera"]
 
 
 def _settings_node():
@@ -391,6 +394,12 @@ def _window_class():
                 self.effects[name] = box
                 grid.addWidget(box, i // 2, i % 2)
             view.form.addRow(grid)
+            shutter = QtWidgets.QCheckBox("Shutter from camera")
+            shutter.setToolTip("Motion blur amount from the Maya camera's Shutter Angle "
+                               "(180 degrees = UE's 0.5) instead of the level's")
+            shutter.toggled.connect(lambda on: self._set("shutterFromCamera", on))
+            self.effects["shutterFromCamera"] = shutter
+            view.form.addRow(shutter)
 
             self.auto_exposure = QtWidgets.QCheckBox("Auto exposure")
             self.auto_exposure.toggled.connect(self._auto_exposure)
@@ -415,7 +424,7 @@ def _window_class():
             self.ev100_label = view.form.labelForField(self.ev100_row)
             reset = QtWidgets.QPushButton("As the level")
             reset.setObjectName("luvFlat")
-            reset.setToolTip("Turn every effect back on and use the level's auto exposure")
+            reset.setToolTip("Turn every effect back on and use the level's auto exposure and motion blur amount")
             reset.clicked.connect(self._reset_view)
             reset_row = QtWidgets.QHBoxLayout()
             reset_row.addStretch(1)

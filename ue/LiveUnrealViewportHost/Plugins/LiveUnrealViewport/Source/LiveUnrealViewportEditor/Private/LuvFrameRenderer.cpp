@@ -556,6 +556,11 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 		Post.DepthOfFieldFocalDistance = Request.FocusDistance;
 		Post.DepthOfFieldSensorWidth = Request.SensorWidthMm;
 	}
+	if (Request.ShutterAngle > 0.0f)
+	{
+		// The fraction of the frame the shutter is open (180 degrees = 0.5).
+		View->FinalPostProcessSettings.MotionBlurAmount = FMath::Clamp(Request.ShutterAngle / 360.0f, 0.0f, 1.0f);
+	}
 	View->EndFinalPostprocessSettings(Options);
 	for (const FSceneViewExtensionRef& Extension : Family.ViewExtensions)
 	{

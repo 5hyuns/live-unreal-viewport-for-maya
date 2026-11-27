@@ -55,6 +55,7 @@ LuvSettings LuvSettings::load() {
         if (!MPlug(node, *attribute).asBool()) s.viewFlags |= flag;
     s.exposureCompensation = MPlug(node, LuvSettingsNode::aExposureCompensation).asFloat();
     s.fixedEv100 = MPlug(node, LuvSettingsNode::aFixedEv100).asFloat();
+    s.shutterFromCamera = MPlug(node, LuvSettingsNode::aShutterFromCamera).asBool();
     return s;
 }
 

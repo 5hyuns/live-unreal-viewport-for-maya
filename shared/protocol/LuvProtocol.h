@@ -32,9 +32,10 @@ using u64 = std::uint64_t;
 // exposure, bloom and other post effects). 2.2: material lists. 2.3: mesh
 // topologies may carry UV1 and colors, and a Texture parameter may name an
 // image file on disk instead of a UE asset. 2.4: GPU cache nodes (an
-// Alembic file UE reads itself, at Maya's time).
+// Alembic file UE reads itself, at Maya's time). 2.5: camera properties may
+// carry the shutter angle that sets UE's motion blur amount.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 4;
+inline constexpr u16 kVersionMinor = 5;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -414,9 +415,12 @@ struct CameraPropsRecord {
     double fStop;
     double focusDistance;  // cm
     u32 flags;             // CameraFlags
-    u32 pad;
+    // 2.5: degrees; UE's motion blur amount is shutterAngle / 360. 0 (and
+    // every earlier Maya) leaves the level's motion blur amount.
+    float shutterAngle;
 };
 static_assert(sizeof(CameraPropsRecord) == 64);
+static_assert(offsetof(CameraPropsRecord, shutterAngle) == 60);  // where 2.4 had padding
 
 struct EngineActorRecord {
     static constexpr RecordType kType = RecordType::EngineActor;
