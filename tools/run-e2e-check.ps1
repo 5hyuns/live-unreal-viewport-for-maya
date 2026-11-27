@@ -5,6 +5,7 @@
 #                           [-Script e2e_check.py] [-Level /Game/LuvTests/L_AxisTest]
 #                           [-UeArgs '-ExecCmds="r.AntiAliasingMethod 0"'] [-Tag name]
 # -UseModule loads the plugin from the Maya module in dist/maya instead of the build tree.
+# -Windowed starts the editor with its windows on screen (checks that click UE's own windows).
 # -UeArgs adds arguments to the editor's command line; -Tag is appended to the
 # output folder name.
 # Results go to build/e2e-check/<device>/ for e2e_check.py, otherwise to
@@ -23,7 +24,8 @@ param(
   [string]$Tag = '',
   # Load the plugin from the Maya module in dist/maya (tools/package.ps1 or
   # cmake --install) instead of the build tree.
-  [switch]$UseModule
+  [switch]$UseModule,
+  [switch]$Windowed
 )
 $repo = Split-Path -Parent $PSScriptRoot
 $name = [IO.Path]::GetFileNameWithoutExtension($Script)
@@ -35,7 +37,7 @@ Get-ChildItem $out -Recurse -File | Remove-Item
 $uproject = Join-Path $repo 'ue\LiveUnrealViewportHost\LiveUnrealViewportHost.uproject'
 $ueLog = Join-Path $out 'ue.log'
 $ue = Start-Process -FilePath (Join-Path $UnrealLocation 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe') `
-  -ArgumentList (@("`"$uproject`"", $Level, '-RenderOffscreen', '-unattended', '-nosplash', "-abslog=`"$ueLog`"") + $(if ($UeArgs) { @($UeArgs) } else { @() })) `
+  -ArgumentList (@("`"$uproject`"", $Level) + $(if ($Windowed) { @() } else { @('-RenderOffscreen') }) + @('-unattended', '-nosplash', "-abslog=`"$ueLog`"") + $(if ($UeArgs) { @($UeArgs) } else { @() })) `
   -PassThru -WindowStyle Hidden
 try {
   $deadline = (Get-Date).AddMinutes(10)
