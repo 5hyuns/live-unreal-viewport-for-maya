@@ -133,4 +133,11 @@ void CameraToMaya(const FCameraPose& Pose, EMayaUp Up, double Out[4][4])
 		Out[Row][3] = Row == 3 ? 1.0 : 0.0;
 	}
 }
+
+FLinearColor TextureTransform(float RepeatU, float RepeatV, float OffsetU, float OffsetV)
+{
+	// Maya v = 1 - UE v on both the mesh and the image side:
+	// 1 - t = (1 - v) * RepeatV + OffsetV  ->  t = v * RepeatV + (1 - RepeatV - OffsetV).
+	return FLinearColor(RepeatU, RepeatV, OffsetU, 1.0f - RepeatV - OffsetV);
+}
 }  // namespace LuvCoords

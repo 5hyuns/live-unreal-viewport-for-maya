@@ -6,6 +6,7 @@
 #include <maya/MDGMessage.h>
 #include <maya/MDagPathArray.h>
 #include <maya/MFnAttribute.h>
+#include <maya/MFnEnumAttribute.h>
 #include <maya/MFnDagNode.h>
 #include <maya/MFnDependencyNode.h>
 #include <maya/M3dView.h>
@@ -15,6 +16,7 @@
 #include <maya/MNodeClass.h>
 #include <maya/MPlug.h>
 #include <maya/MPlugArray.h>
+#include <maya/MRenderUtil.h>
 #include <maya/MSceneMessage.h>
 #include <maya/MStringArray.h>
 #include <maya/MTime.h>
@@ -116,11 +118,57 @@ bool plugIsDriven(const MPlug& plug) {
     return false;
 }
 
+// The shape shows its colors in place of the material's color (material
+// blend "overwrite", Maya's default), rather than blended with it. Only a
+// mesh that shows colors (Display Colors on, a color set) has any.
+bool colorsOverwrite(const MDagPath& shape) {
+    MStatus status;
+    MFnMesh mesh(shape, &status);
+    if (!status || mesh.numColorSets() == 0) return false;
+    MFnDagNode fn(shape);
+    if (!fn.findPlug("displayColors", true).asBool()) return false;
+    MPlug blend = fn.findPlug("materialBlend", true, &status);
+    if (!status) return false;
+    MFnEnumAttribute attr(blend.attribute(), &status);
+    return status && attr.fieldName(short(blend.asShort()), &status).toLowerCase() == "overwrite";
+}
+
+// A file texture's color space holds sRGB-encoded values (8-bit images
+// painted for display) rather than linear ones or raw data.
+bool isSrgbColorSpace(MString name) {
+    name.toLowerCase();
+    const std::string s = name.asChar();
+    if (s.find("srgb") == std::string::npos) return false;
+    for (const char* linear : {"linear", "scene-linear", "raw", "acescg"})
+        if (s.find(linear) != std::string::npos && s.find("encoded") == std::string::npos) return false;
+    return true;
+}
+
+LuvParamValue textParam(const char* name, const std::string& text) {
+    LuvParamValue p;
+    p.name = name;
+    p.kind = protocol::ParamKind::Texture;
+    p.text = text;
+    return p;
+}
+
+LuvParamValue scalarParam(const char* name, float value) {
+    LuvParamValue p;
+    p.name = name;
+    p.kind = protocol::ParamKind::Scalar;
+    p.value[0] = value;
+    return p;
+}
+
 // Base color of a shading group for UE's default material, linear RGBA:
 // `color` for the lambert family, `baseColor` times `base` (standardSurface)
-// or `baseWeight` (openPBR). A value driven by a connection (a texture) is
-// not read; the default gray stands in for it.
-void readBaseColor(const MObject& shadingGroup, float out[4]) {
+// or `baseWeight` (openPBR). A `file` texture connected straight to that
+// color adds the default material's texture parameters to `params`: the
+// image file, whether it is sRGB-encoded, and the texture's repeat and
+// offset (Maya values); the file's color gain becomes the base color, which
+// tints the image. Any other connection is not read and the default gray
+// stands in for it.
+void readBaseColor(const MObject& shadingGroup, float out[4], std::vector<LuvParamValue>* params) {
     out[0] = out[1] = out[2] = 0.5f;
     out[3] = 1.0f;
     MStatus status;
@@ -145,8 +193,34 @@ void readBaseColor(const MObject& shadingGroup, float out[4]) {
         color = shader.findPlug("color", true, &status);
         if (!status) return;
     }
-    if (!color.isCompound() || color.numChildren() < 3 || plugIsDriven(color)) return;
-    for (unsigned i = 0; i < 3; ++i) out[i] = color.child(i).asFloat() * weight;
+    if (!color.isCompound() || color.numChildren() < 3) return;
+    if (!plugIsDriven(color)) {
+        for (unsigned i = 0; i < 3; ++i) out[i] = color.child(i).asFloat() * weight;
+        return;
+    }
+    MPlugArray textures;
+    color.connectedTo(textures, true, false);
+    if (!params || textures.length() == 0 || !textures[0].node().hasFn(MFn::kFileTexture)) return;
+    const MObject file = textures[0].node();
+    const MString path = MRenderUtil::exactFileTextureName(file, &status);
+    if (!status || path.length() == 0) return;
+    MFnDependencyNode fileFn(file);
+    MPlug gain = fileFn.findPlug("colorGain", true, &status);
+    for (unsigned i = 0; i < 3; ++i) out[i] = (status ? gain.child(i).asFloat() : 1.0f) * weight;
+
+    LuvParamValue uv;
+    uv.name = "BaseColorUV";
+    uv.kind = protocol::ParamKind::Vector;
+    uv.value[0] = uv.value[1] = 1.0f;
+    MPlug repeat = fileFn.findPlug("repeatUV", true, &status);
+    if (status) uv.value[0] = repeat.child(0).asFloat(), uv.value[1] = repeat.child(1).asFloat();
+    MPlug offset = fileFn.findPlug("offset", true, &status);
+    if (status) uv.value[2] = offset.child(0).asFloat(), uv.value[3] = offset.child(1).asFloat();
+    MPlug space = fileFn.findPlug("colorSpace", true, &status);
+
+    params->push_back(textParam("BaseColorTexture", path.asChar()));
+    params->push_back(scalarParam("BaseColorTextureSrgb", status && isSrgbColorSpace(space.asString()) ? 1.0f : 0.0f));
+    params->push_back(uv);
 }
 
 }  // namespace
@@ -609,6 +683,7 @@ void LuvSceneTracker::prepareMeshes() {
                                    n.path, n.pointMap, n.edited || n.pointMap.normalRule == LuvPointMap::NormalRule::Maya) &&
                                (!n.edited || LuvGeometry::shadingHash(n.path) == n.mapShadingHash);
         if (mapUsable && readThroughMap(n, p)) {
+            p.colorsOverwrite = colorsOverwrite(n.path);
             prepared_.push_back(std::move(p));
             continue;
         }
@@ -627,7 +702,17 @@ void LuvSceneTracker::prepareMeshes() {
         if (!g.writeUv0(p.uv0.data()) || !g.writeIndices(p.indices.data()) || !g.writePositions(p.positions.data()) ||
             !g.writeNormals(p.normals.data()))
             continue;
-        p.topologyHash = LuvGeometry::topologyHash(g.vertexCount(), g.sections(), p.uv0.data());
+        if (g.hasUv1()) {
+            p.uv1.resize(v * 2);
+            if (!g.writeUv1(p.uv1.data())) p.uv1.clear();
+        }
+        if (g.hasColors()) {
+            p.colors.resize(v * 4);
+            if (!g.writeColors(p.colors.data())) p.colors.clear();
+        }
+        p.topologyHash = LuvGeometry::topologyHash(g.vertexCount(), g.sections(), p.uv0.data(),
+                                                   p.uv1.empty() ? nullptr : p.uv1.data(),
+                                                   p.colors.empty() ? nullptr : p.colors.data());
         p.indicesHash = LuvGeometry::hashBytes(p.indices.data(), p.indices.size() * sizeof(uint32_t));
         p.sendTopology = fullSync_ || !n.topologySent || n.topologyRequested || p.topologyHash != n.sentTopologyHash;
         p.sendIndices = !p.sendTopology && p.indicesHash != n.sentIndicesHash;
@@ -643,6 +728,7 @@ void LuvSceneTracker::prepareMeshes() {
                 p.builtMap.reset();
             p.mapTried = true;
         }
+        p.colorsOverwrite = !p.colors.empty() && colorsOverwrite(n.path);
         prepared_.push_back(std::move(p));
     }
     std::sort(prepared_.begin(), prepared_.end(),
@@ -677,8 +763,8 @@ void LuvSceneTracker::prepareMeshes() {
             if (status) slotCallbacks_.append(callbackId);
             slot.watched = true;
         }
-        readBaseColor(group, slot.color);
         materialAttrs::read(group, slot.material);
+        readBaseColor(group, slot.color, slot.material.path.empty() ? &slot.material.params : nullptr);
         slot.send = fullSync_ || !slot.delivered || std::memcmp(slot.color, slot.sentColor, sizeof slot.color) != 0 ||
                     !(slot.material == slot.sentMaterial);
     }
@@ -876,7 +962,9 @@ void LuvSceneTracker::writeMeshRecords(RecordWriter& w) const {
             auto* sec = w.reserveArray<MeshSection>(uint32_t(sections.size()), t ? t->sections : unused);
             auto* idx = w.reserveArray<uint32_t>(n, t ? t->indices : unused);
             auto* uv = w.reserveArray<float>(v * 2, t ? t->uv0 : unused);
-            if (t && sec && idx && uv) {
+            auto* uv1 = p.uv1.empty() ? nullptr : w.reserveArray<float>(v * 2, t ? t->uv1 : unused);
+            auto* col = p.colors.empty() ? nullptr : w.reserveArray<float>(v * 4, t ? t->colors : unused);
+            if (t && sec && idx && uv && (uv1 || p.uv1.empty()) && (col || p.colors.empty())) {
                 t->id = p.node->id;
                 t->topologyHash = p.topologyHash;
                 t->vertexCount = v;
@@ -885,6 +973,8 @@ void LuvSceneTracker::writeMeshRecords(RecordWriter& w) const {
                     sec[i] = {sections[i].materialSlotId, sections[i].firstIndex, sections[i].indexCount};
                 std::memcpy(idx, p.indices.data(), size_t(n) * sizeof(uint32_t));
                 std::memcpy(uv, p.uv0.data(), size_t(v) * 2 * sizeof(float));
+                if (uv1) std::memcpy(uv1, p.uv1.data(), p.uv1.size() * sizeof(float));
+                if (col) std::memcpy(col, p.colors.data(), p.colors.size() * sizeof(float));
                 std::memcpy(t->bboxMin, p.bboxMin, sizeof t->bboxMin);
                 std::memcpy(t->bboxMax, p.bboxMax, sizeof t->bboxMax);
             }
@@ -899,7 +989,7 @@ void LuvSceneTracker::writeMeshRecords(RecordWriter& w) const {
             f->id = p.node->id;
             f->topologyHash = p.topologyHash;
             f->vertexCount = v;
-            f->flags = withIndices ? kMeshFrameHasIndices : 0u;
+            f->flags = (withIndices ? kMeshFrameHasIndices : 0u) | (p.colorsOverwrite ? kMeshFrameColorsOverwrite : 0u);
             std::memcpy(pos, p.positions.data(), size_t(v) * 3 * sizeof(float));
             std::memcpy(nrm, p.normals.data(), size_t(v) * 3 * sizeof(float));
             if (idx) std::memcpy(idx, p.indices.data(), size_t(n) * sizeof(uint32_t));

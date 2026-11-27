@@ -4,6 +4,7 @@
 
 #include "Engine/Texture.h"
 #include "HAL/PlatformTime.h"
+#include "LuvCoords.h"
 #include "LuvLog.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -27,6 +28,14 @@ UObject* LoadQuietly(const FString& Path)
 		return nullptr;
 	}
 	return StaticLoadObject(UObject::StaticClass(), nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+// The texture a material's texture parameter has when nothing sets it.
+UTexture* DefaultTexture(UMaterialInterface* Material, FName Name)
+{
+	UTexture* Default = nullptr;
+	Material->GetTextureParameterValue(FHashedMaterialParameterInfo(Name), Default);
+	return Default;
 }
 
 // The material's own parameters (not those of material layers) with their
@@ -237,7 +246,7 @@ void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<F
 	Instance->ClearParameterValues();
 	if (Slot.bDefault)
 	{
-		Instance->SetVectorParameterValue(TEXT("BaseColor"), BaseColor);
+		ApplyDefault(SlotId, Slot, Params, BaseColor);
 		return;
 	}
 	for (const FLuvParam* P : Values)
@@ -251,28 +260,9 @@ void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<F
 			Instance->SetVectorParameterValue(P->Name, P->Value);
 			break;
 		case ParamKind::Texture:
-			if (FLuvFileTextures::IsFilePath(P->Text))
+			if (UTexture* Found = Texture(SlotId, Slot, P->Text, P->Name, FLuvFileTextures::FLook::Like(DefaultTexture(Parent, P->Name))))
 			{
-				// An image file: built like the parameter's default texture.
-				UTexture* Default = nullptr;
-				Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(P->Name), Default);
-				FString Error;
-				if (UTexture* Texture = Files.Get(P->Text, FLuvFileTextures::FLook::Like(Default), Error))
-				{
-					Instance->SetTextureParameterValue(P->Name, Texture);
-				}
-				else
-				{
-					Warn(SlotId, Slot, FString::Printf(TEXT("parameter '%s': %s; ignored."), *P->Name.ToString(), *Error));
-				}
-			}
-			else if (UTexture* Texture = Cast<UTexture>(LoadQuietly(P->Text)))
-			{
-				Instance->SetTextureParameterValue(P->Name, Texture);
-			}
-			else
-			{
-				Warn(SlotId, Slot, FString::Printf(TEXT("texture '%s' for parameter '%s' not found; ignored."), *P->Text, *P->Name.ToString()));
+				Instance->SetTextureParameterValue(P->Name, Found);
 			}
 			break;
 		default:
@@ -338,6 +328,53 @@ int32 FLuvMaterialSlots::PermutationBuilds(uint64 SlotId) const
 {
 	const FSlot* Slot = Slots.Find(SlotId);
 	return Slot ? Slot->Builds : 0;
+}
+
+UTexture* FLuvMaterialSlots::Texture(uint64 SlotId, FSlot& Slot, const FString& Text, FName Name, const FLuvFileTextures::FLook& Look)
+{
+	if (FLuvFileTextures::IsFilePath(Text))
+	{
+		FString Error;
+		UTexture* Found = Files.Get(Text, Look, Error);
+		if (!Found)
+		{
+			Warn(SlotId, Slot, FString::Printf(TEXT("parameter '%s': %s; ignored."), *Name.ToString(), *Error));
+		}
+		return Found;
+	}
+	UTexture* Found = Cast<UTexture>(LoadQuietly(Text));
+	if (!Found)
+	{
+		Warn(SlotId, Slot, FString::Printf(TEXT("texture '%s' for parameter '%s' not found; ignored."), *Text, *Name.ToString()));
+	}
+	return Found;
+}
+
+void FLuvMaterialSlots::ApplyDefault(uint64 SlotId, FSlot& Slot, const TArray<FLuvParam>& Params, const FLinearColor& BaseColor)
+{
+	UMaterialInstanceDynamic* Instance = Slot.Instance;
+	Instance->SetVectorParameterValue(TEXT("BaseColor"), BaseColor);
+	const FLuvParam* File = nullptr;
+	const FLuvParam* Srgb = nullptr;
+	const FLuvParam* UV = nullptr;
+	for (const FLuvParam& P : Params)
+	{
+		if (P.Name == TEXT("BaseColorTexture") && P.Kind == ParamKind::Texture) File = &P;
+		if (P.Name == TEXT("BaseColorTextureSrgb") && P.Kind == ParamKind::Scalar) Srgb = &P;
+		if (P.Name == TEXT("BaseColorUV") && P.Kind == ParamKind::Vector) UV = &P;
+	}
+	if (!File)
+	{
+		return;
+	}
+	FLuvFileTextures::FLook Look;
+	Look.bSRGB = !Srgb || Srgb->Value.R != 0.0f;
+	if (UTexture* Found = Texture(SlotId, Slot, File->Text, File->Name, Look))
+	{
+		Instance->SetTextureParameterValue(TEXT("BaseColorTexture"), Found);
+		const FLinearColor Repeat = UV ? UV->Value : FLinearColor(1.0f, 1.0f, 0.0f, 0.0f);
+		Instance->SetVectorParameterValue(TEXT("BaseColorUV"), LuvCoords::TextureTransform(Repeat.R, Repeat.G, Repeat.B, Repeat.A));
+	}
 }
 
 void FLuvMaterialSlots::AddReferencedObjects(FReferenceCollector& Collector)

@@ -383,4 +383,54 @@ bool FLuvMaterialFileTextureTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// A group without a UE material: the default material takes the Maya
+// shader's colour texture (BaseColorTexture), its colour space and its
+// placement (BaseColorUV, Maya's repeat and offset).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMaterialDefaultTextureTest, "LiveUnrealViewport.Material.DefaultTexture", LUV_TEST_FLAGS)
+bool FLuvMaterialDefaultTextureTest::RunTest(const FString& Parameters)
+{
+	const FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("LuvTests/default_texture.png"));
+	FImage Image(4, 2, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	for (FColor& Pixel : Image.AsBGRA8())
+	{
+		Pixel = FColor(255, 0, 0, 255);
+	}
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true);
+	if (!TestTrue(TEXT("test image written"), FImageUtils::SaveImageByExtension(*File, Image)))
+	{
+		return false;
+	}
+
+	FLuvMaterialSlots Slots;
+	FLuvParam Srgb = Scalar(TEXT("BaseColorTextureSrgb"), 0.0f);
+	Slots.Apply(3, FString(), {Texture(TEXT("BaseColorTexture"), *File), Srgb,
+		Vector(TEXT("BaseColorUV"), FLinearColor(2.0f, 3.0f, 0.25f, 0.5f))}, FLinearColor::White);
+	UMaterialInstanceDynamic* Default = Cast<UMaterialInstanceDynamic>(Slots.Find(3));
+	UTexture* Got = nullptr;
+	TestTrue(TEXT("the default material gets the image as BaseColorTexture"),
+		Default && Default->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("BaseColorTexture")), Got) && Got);
+	TestTrue(TEXT("raw: not sRGB"), Got && !Got->SRGB);
+	if (FApp::CanEverRender())  // without a renderer (-nullrhi) no pixels are built
+	{
+		UTexture2D* Texture2D = Cast<UTexture2D>(Got);
+		TestTrue(TEXT("the image's size"), Texture2D && Texture2D->GetSizeX() == 4 && Texture2D->GetSizeY() == 2);
+	}
+	FLinearColor UV;
+	TestTrue(TEXT("placement in UE's UVs"), Default && Default->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("BaseColorUV")), UV) &&
+		UV.Equals(FLinearColor(2.0f, 3.0f, 0.25f, -2.5f)));
+
+	Srgb.Value.R = 1.0f;
+	Slots.Apply(3, FString(), {Texture(TEXT("BaseColorTexture"), *File), Srgb}, FLinearColor::White);
+	UTexture* Again = nullptr;
+	Default->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("BaseColorTexture")), Again);
+	TestTrue(TEXT("now sRGB"), Again && Again->SRGB);
+	TestEqual(TEXT("no problems"), Slots.TakeProblems().Num(), 0);
+
+	Slots.Apply(4, FString(), {Texture(TEXT("BaseColorTexture"), TEXT("C:/no/such/image.png"))}, FLinearColor::White);
+	TArray<FLuvSlotProblem> Problems = Slots.TakeProblems();
+	TestTrue(TEXT("a missing image: one warning, not an error"), Problems.Num() == 1 && !Problems[0].bError);
+	IFileManager::Get().Delete(*File);
+	return true;
+}
+
 #endif  // WITH_DEV_AUTOMATION_TESTS

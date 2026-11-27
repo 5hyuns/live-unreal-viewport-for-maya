@@ -246,6 +246,24 @@ bool FLuvCoordsProjectionTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvCoordsTextureTransformTest, "LiveUnrealViewport.Coords.TextureTransform", LUV_TEST_FLAGS)
+bool FLuvCoordsTextureTransformTest::RunTest(const FString& Parameters)
+{
+	// Maya texture uv = uv * repeat + offset with V up; UE flips V on both the
+	// mesh and the image, so a UE uv maps through scale (R, G) and offset (B, A).
+	const float Repeat[2] = {2.0f, 3.0f}, Offset[2] = {0.25f, 0.5f};
+	const FLinearColor T = LuvCoords::TextureTransform(Repeat[0], Repeat[1], Offset[0], Offset[1]);
+	for (const FVector2f Maya : {FVector2f(0.0f, 0.0f), FVector2f(0.3f, 0.8f), FVector2f(1.0f, 0.5f)})
+	{
+		const FVector2f MayaTex(Maya.X * Repeat[0] + Offset[0], Maya.Y * Repeat[1] + Offset[1]);
+		const FVector2f Ue(Maya.X, 1.0f - Maya.Y);
+		const FVector2f UeTex(Ue.X * T.R + T.B, Ue.Y * T.G + T.A);
+		TestTrue(*FString::Printf(TEXT("uv (%g, %g)"), Maya.X, Maya.Y), UeTex.Equals(FVector2f(MayaTex.X, 1.0f - MayaTex.Y), 1e-5f));
+	}
+	TestTrue(TEXT("identity"), LuvCoords::TextureTransform(1, 1, 0, 0).Equals(FLinearColor(1, 1, 0, 0)));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvCoordsWindingTest, "LiveUnrealViewport.Coords.Winding", LUV_TEST_FLAGS)
 bool FLuvCoordsWindingTest::RunTest(const FString& Parameters)
 {

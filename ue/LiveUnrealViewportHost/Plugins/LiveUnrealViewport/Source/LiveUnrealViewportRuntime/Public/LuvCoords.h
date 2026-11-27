@@ -71,4 +71,9 @@ LIVEUNREALVIEWPORTRUNTIME_API double HorizontalFovDegreesFromLens(double FocalLe
 // z back, origin; no scale). The inverse of CameraToUE for matrices without
 // scale or shear.
 LIVEUNREALVIEWPORTRUNTIME_API void CameraToMaya(const FCameraPose& Pose, EMayaUp Up, double OutCameraWorld[4][4]);
+
+// A Maya texture placement (texture uv = uv * repeat + offset, in Maya's UVs
+// where V runs up) for UE's UVs (V runs down): the returned (R, G) scale and
+// (B, A) offset give the texture's UE uv from a mesh's UE uv.
+LIVEUNREALVIEWPORTRUNTIME_API FLinearColor TextureTransform(float RepeatU, float RepeatV, float OffsetU, float OffsetV);
 }  // namespace LuvCoords

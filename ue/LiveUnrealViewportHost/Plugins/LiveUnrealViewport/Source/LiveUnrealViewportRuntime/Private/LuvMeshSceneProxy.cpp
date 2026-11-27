@@ -18,6 +18,10 @@ FLuvMeshSceneProxy::FLuvMeshSceneProxy(ULuvMeshComponent* Component, const FLuvM
 	NumVertices = Topology.NumVertices;
 	NumIndices = uint32(Topology.Indices.Num());
 
+	// Without colors every vertex is white, so a material that multiplies by
+	// the vertex color looks the same as without it.
+	const bool bUV1 = uint32(Topology.UV1.Num()) == NumVertices;
+	const bool bColors = uint32(Topology.Colors.Num()) == NumVertices;
 	TArray<FDynamicMeshVertex> Vertices;
 	Vertices.SetNum(int32(NumVertices));
 	for (uint32 V = 0; V < NumVertices; ++V)
@@ -25,10 +29,11 @@ FLuvMeshSceneProxy::FLuvMeshSceneProxy(ULuvMeshComponent* Component, const FLuvM
 		FDynamicMeshVertex& Out = Vertices[V];
 		Out.Position = Frame.Positions[V];
 		Out.TextureCoordinate[0] = Topology.UV0[V];
+		Out.TextureCoordinate[1] = bUV1 ? Topology.UV1[V] : Topology.UV0[V];
 		Out.SetTangents(Frame.TangentX[V], Frame.TangentY[V], Frame.TangentZ[V]);
-		Out.Color = FColor::White;
+		Out.Color = bColors ? Topology.Colors[V] : FColor::White;
 	}
-	VertexBuffers.InitFromDynamicVertex(&VertexFactory, Vertices);
+	VertexBuffers.InitFromDynamicVertex(&VertexFactory, Vertices, bUV1 ? 2 : 1);
 
 	IndexBuffer.Indices = Topology.Indices;
 	BeginInitResource(&IndexBuffer);
@@ -150,7 +155,7 @@ void FLuvMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>&
 			bOutputVelocity |= AlwaysHasVelocity();
 			FDynamicPrimitiveUniformBuffer& Uniforms = Collector.AllocateOneFrameResource<FDynamicPrimitiveUniformBuffer>();
 			Uniforms.Set(Collector.GetRHICommandList(), GetLocalToWorld(), PreviousLocalToWorld, GetBounds(), GetLocalBounds(),
-				true, bHasPrecomputedVolumetricLightmap, bOutputVelocity);
+				GetLocalBounds(), true, bHasPrecomputedVolumetricLightmap, bOutputVelocity, GetCustomPrimitiveData());
 			Element.PrimitiveUniformBufferResource = &Uniforms.UniformBuffer;
 
 			Element.FirstIndex = Section.FirstIndex;

@@ -1,7 +1,8 @@
 // Draw-ready geometry of one mesh shape, taken from the same evaluated result
 // that Viewport 2.0 draws.
 //
-// The vertex layout is fixed (positions, normals, UV0 as float), so the split
+// The vertex layout is fixed (positions, normals, UV0 as float, plus UV1 and
+// colors when the mesh has them, see below), so the split
 // of vertices at UV seams and hard edges, and their order, stay the same from
 // frame to frame as long as the topology does not change. Faces are grouped
 // by shading group; each group is one section with its own triangle range.
@@ -12,6 +13,7 @@
 #pragma once
 
 #include <maya/MDagPath.h>
+#include <maya/MFnMesh.h>
 #include <maya/MObject.h>
 #include <maya/MString.h>
 
@@ -49,6 +51,7 @@ struct LuvPointMap {
     // (or the UVs) changed and the map no longer holds.
     int vertices = 0, polygons = 0, faceVertices = 0, normals = 0, uvs = 0;
     uint64_t uvHash = 0;
+    uint64_t extraHash = 0;  // UV1 and displayed colors (LuvGeometry::hasUv1/hasColors)
     // Maya's normals rebuilt from the faces, which is faster than having Maya
     // compute them on a large mesh: the vertices of each face, and the faces
     // around each Maya normal. Used only when the rule reproduced Maya's
@@ -82,6 +85,14 @@ public:
     // back) and vertexCount() float[2] UVs. UVs are zero when the mesh has none.
     bool writeIndices(uint32_t* dst) const;
     bool writeUv0(float* dst) const;
+    // Optional topology streams. UV1 is the first UV set after the current
+    // one in the mesh's list; colors (float[4], Maya's values) come from the
+    // current color set, and only while the shape displays its colors, as
+    // Maya's own viewport does.
+    bool hasUv1() const { return hasUv1_; }
+    bool hasColors() const { return hasColors_; }
+    bool writeUv1(float* dst) const;
+    bool writeColors(float* dst) const;
 
     // Frame stream: vertexCount() float[3] each, object space.
     bool writePositions(float* dst) const;
@@ -93,8 +104,9 @@ public:
     // triangles do not: a non-planar polygon may be split along the other
     // diagonal when the pose changes, so indices are compared separately
     // (hashBytes over writeIndices) and sent again when they differ.
+    // uv1 and colors may be null (not sent).
     static uint64_t topologyHash(uint32_t vertexCount, const std::vector<LuvGeometrySection>& sections,
-                                 const float* uv0);
+                                 const float* uv0, const float* uv1 = nullptr, const float* colors = nullptr);
 
     // Builds `out` from this extraction (indices, positions and normals as
     // written above). Fails, leaving `out` empty, when an extracted vertex
@@ -122,6 +134,12 @@ public:
     // file share UUIDs).
     static uint64_t slotIdOf(const MObject& shadingGroup);
 
+    // The UV set sent as UV1 and the color set sent as colors (empty when
+    // none), and a hash of their contents for LuvPointMap::extraHash.
+    static MString uv1SetOf(const MFnMesh& mesh);
+    static MString displayedColorSetOf(const MFnMesh& mesh);
+    static uint64_t extraHashOf(const MFnMesh& mesh);
+
     // Hash of an array, used to tell whether a pose or the triangles changed.
     static uint64_t hashBytes(const void* data, size_t bytes);
 
@@ -132,13 +150,16 @@ private:
     bool ok_ = false;
     MString error_;
     bool hasUvs_ = false;
+    bool hasUv1_ = false;
+    bool hasColors_ = false;
     uint32_t vertexCount_ = 0;
     uint32_t indexCount_ = 0;
     uint64_t shadingHash_ = 0;
     std::vector<LuvGeometrySection> sections_;
     std::vector<std::vector<int>> sectionFaces_;  // Maya faces of each section, in order
     std::unique_ptr<MHWRender::MGeometryRequirements> requirements_;
-    std::unique_ptr<MHWRender::MVertexBufferDescriptor> positionDesc_, normalDesc_, uvDesc_;
+    std::unique_ptr<MHWRender::MVertexBufferDescriptor> positionDesc_, normalDesc_, uvDesc_, uv1Desc_,
+        colorDesc_;
     std::vector<std::unique_ptr<MHWRender::MIndexBufferDescriptor>> indexDescs_;  // one per section
     std::vector<uint32_t> primitiveCounts_;                                       // triangles per section
     std::unique_ptr<MHWRender::MGeometryExtractor> extractor_;

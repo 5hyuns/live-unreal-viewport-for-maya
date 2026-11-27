@@ -33,7 +33,7 @@ FVector3f AnyTangent(const FVector3f& N)
 
 void Topology(LuvCoords::EMayaUp Up, uint64 Hash, uint32 NumVertices, std::span<const uint32> Indices,
 	std::span<const float> UV0, std::span<const luv::protocol::MeshSection> Sections, const float BoundsMin[3],
-	const float BoundsMax[3], FLuvMeshTopologyData& Out)
+	const float BoundsMax[3], FLuvMeshTopologyData& Out, std::span<const float> UV1, std::span<const float> Colors)
 {
 	Out.Hash = Hash;
 	Out.NumVertices = NumVertices;
@@ -44,6 +44,27 @@ void Topology(LuvCoords::EMayaUp Up, uint64 Hash, uint32 NumVertices, std::span<
 	{
 		const bool bHave = UV0.size() >= size_t(V) * 2 + 2;
 		Out.UV0[V] = bHave ? FVector2f(UV0[V * 2], 1.0f - UV0[V * 2 + 1]) : FVector2f::ZeroVector;
+	}
+
+	Out.UV1.Reset();
+	if (UV1.size() >= size_t(NumVertices) * 2 && NumVertices > 0)
+	{
+		Out.UV1.SetNumUninitialized(int32(NumVertices));
+		for (uint32 V = 0; V < NumVertices; ++V)
+		{
+			Out.UV1[V] = FVector2f(UV1[V * 2], 1.0f - UV1[V * 2 + 1]);
+		}
+	}
+
+	Out.Colors.Reset();
+	if (Colors.size() >= size_t(NumVertices) * 4 && NumVertices > 0)
+	{
+		Out.Colors.SetNumUninitialized(int32(NumVertices));
+		for (uint32 V = 0; V < NumVertices; ++V)
+		{
+			const float* C = &Colors[size_t(V) * 4];
+			Out.Colors[V] = FLinearColor(C[0], C[1], C[2], C[3]).QuantizeRound();
+		}
 	}
 
 	Out.Sections.Reset(int32(Sections.size()));

@@ -29,9 +29,11 @@ using u64 = std::uint64_t;
 // 2.0: every editor's kernel objects carry its process id, so several
 // editors can run at once and Maya picks one; the control block names the
 // editor's project. 2.1: render settings carry view options (motion blur,
-// exposure, bloom and other post effects).
+// exposure, bloom and other post effects). 2.2: material lists. 2.3: mesh
+// topologies may carry UV1 and colors, and a Texture parameter may name an
+// image file on disk instead of a UE asset.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 2;
+inline constexpr u16 kVersionMinor = 3;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -327,6 +329,9 @@ static_assert(sizeof(MeshTopologyRecord) == 96);
 enum MeshFrameFlags : u32 {
     kMeshFrameHasTangents = 1u << 0,
     kMeshFrameHasIndices = 1u << 1,
+    // 2.3: the topology's colors take the place of the material's color
+    // (Maya's material blend "overwrite") instead of multiplying it.
+    kMeshFrameColorsOverwrite = 1u << 2,
 };
 
 // The vertex layout of a mesh stays fixed while its topology hash holds, but
@@ -350,7 +355,12 @@ static_assert(sizeof(MeshFrameRecord) == 64);
 enum class ParamKind : u32 { Scalar = 0, Vector = 1, Texture = 2, Switch = 3 };
 
 // One named value. Scalar uses value[0]; Switch uses value[0] != 0;
-// Texture uses text (a UE asset path).
+// Texture uses text: a UE asset path, or (2.3) an absolute path of an image
+// file on disk (a drive letter or a UNC path), which UE reads into a texture
+// of its own. The default material of a slot with no material path takes
+// these from Maya's shader: BaseColorTexture (Texture), BaseColorTextureSrgb
+// (Scalar, 1 = the image holds sRGB-encoded values) and BaseColorUV (Vector:
+// Maya's repeat U, repeat V, offset U, offset V of the texture).
 struct NamedParam {
     StringRef name;
     u32 kind;  // ParamKind

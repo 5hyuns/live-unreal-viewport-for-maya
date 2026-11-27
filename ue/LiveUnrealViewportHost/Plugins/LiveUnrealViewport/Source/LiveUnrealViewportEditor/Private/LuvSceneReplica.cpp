@@ -352,7 +352,8 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 			}
 			FLuvMeshTopologyData Data;
 			LuvMeshConvert::Topology(Up, Topo->topologyHash, Topo->vertexCount, Reader.array<uint32>(Topo->indices),
-				Reader.array<float>(Topo->uv0), Reader.array<MeshSection>(Topo->sections), Topo->bboxMin, Topo->bboxMax, Data);
+				Reader.array<float>(Topo->uv0), Reader.array<MeshSection>(Topo->sections), Topo->bboxMin, Topo->bboxMax, Data,
+				Reader.array<float>(Topo->uv1), Reader.array<float>(Topo->colors));
 			Mesh->SetTopology(MoveTemp(Data));
 			bMaterialsChanged = true;
 		}
@@ -386,6 +387,14 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 				LuvMeshConvert::UvTangents(Topology.UV0, Triangles, Data);
 			}
 			Mesh->ApplyFrame(MoveTemp(Data));
+			// M_LuvDefault reads custom primitive data 0: 1 = the vertex colors
+			// replace the material's color, 0 = they multiply it.
+			const float Overwrite = (Frame->flags & kMeshFrameColorsOverwrite) && !Mesh->GetTopology().Colors.IsEmpty() ? 1.0f : 0.0f;
+			const TArray<float>& Custom = Mesh->GetCustomPrimitiveData().Data;
+			if (Custom.IsEmpty() || Custom[0] != Overwrite)
+			{
+				Mesh->SetCustomPrimitiveDataFloat(0, Overwrite);
+			}
 		}
 		else if (Record.type == RecordType::Light)
 		{

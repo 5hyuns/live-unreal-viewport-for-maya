@@ -12,11 +12,14 @@
 #include "UObject/GCObject.h"
 
 class UMaterialInstanceConstant;
+class UTexture;
+class UTexture2D;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 
 // One parameter value. Scalar uses Value.R, Switch uses Value.R != 0,
-// Texture uses Text (a UE asset path).
+// Texture uses Text (a UE asset path, or an absolute path of an image file
+// on disk, which is read into a transient texture).
 struct FLuvParam
 {
 	FName Name;
@@ -138,6 +141,8 @@ private:
 	};
 
 	void Load(uint64 SlotId, FSlot& Slot, const FString& Path);
+	UTexture* Texture(uint64 SlotId, FSlot& Slot, const FString& Text, FName Name, const FLuvFileTextures::FLook& Look);
+	void ApplyDefault(uint64 SlotId, FSlot& Slot, const TArray<FLuvParam>& Params, const FLinearColor& BaseColor);
 	void Warn(uint64 SlotId, FSlot& Slot, const FString& Message);
 
 	TMap<uint64, FSlot> Slots;

@@ -59,6 +59,7 @@ class Request:
                 self.topologies[node_id] = {
                     "hash": thash, "vertices": vcount, "indices": icount, "sections": sections,
                     "index_array": self.array("I", refs[2], refs[3]), "uv_count": refs[5],
+                    "uv1": self.array("f", refs[6], refs[7]), "colors": self.array("f", refs[8], refs[9]),
                     "bbox": struct.unpack_from("<6f", data, body + 64),
                 }
                 self.check_inside(off, size, refs)

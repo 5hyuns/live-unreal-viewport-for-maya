@@ -45,6 +45,32 @@ bool FLuvMeshTopologyTest::RunTest(const FString& Parameters)
 	LuvMeshConvert::Topology(EMayaUp::Z, 1, 4, Indices, UV, Sections, Min, Max, OutZ);
 	TestTrue(TEXT("z-up bounds min"), OutZ.LocalBounds.Min.Equals(FVector3f(-1.0f, -0.5f, -2.0f)));
 	TestTrue(TEXT("z-up bounds max"), OutZ.LocalBounds.Max.Equals(FVector3f(1.0f, 0.0f, 2.0f)));
+	TestTrue(TEXT("no UV1 or colors when none were sent"), Out.UV1.IsEmpty() && Out.Colors.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMeshUv1ColorsTest, "LiveUnrealViewport.Mesh.Uv1Colors", LUV_TEST_FLAGS)
+bool FLuvMeshUv1ColorsTest::RunTest(const FString& Parameters)
+{
+	const uint32 Indices[6] = {0, 1, 2, 2, 1, 3};
+	const float UV[8] = {};
+	const float UV1[8] = {0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.5f, 0.5f, 0.25f};
+	const float Colors[16] = {1, 0, 0, 1,  0, 1, 0, 1,  0, 0, 1, 0.5f,  2.0f, -1.0f, 0.5f, 1};
+	const MeshSection Sections[1] = {{11, 0, 6}};
+	const float Min[3] = {}, Max[3] = {};
+	FLuvMeshTopologyData Out;
+	LuvMeshConvert::Topology(EMayaUp::Y, 1, 4, Indices, UV, Sections, Min, Max, Out, UV1, Colors);
+	TestEqual(TEXT("one UV1 per vertex"), Out.UV1.Num(), 4);
+	TestTrue(TEXT("UV1 V runs the other way"), Out.UV1[3].Equals(FVector2f(0.5f, 0.75f)));
+	TestEqual(TEXT("one color per vertex"), Out.Colors.Num(), 4);
+	TestEqual(TEXT("red"), Out.Colors[0], FColor(255, 0, 0, 255));
+	TestEqual(TEXT("blue, alpha kept, no sRGB curve"), Out.Colors[2], FColor(0, 0, 255, 128));
+	TestEqual(TEXT("clamped to 0..1, linear 0.5 stays 128"), Out.Colors[3], FColor(255, 0, 128, 255));
+
+	FLuvMeshTopologyData Short;
+	LuvMeshConvert::Topology(EMayaUp::Y, 1, 4, Indices, UV, Sections, Min, Max, Short, std::span<const float>(UV1, 6),
+		std::span<const float>(Colors, 12));
+	TestTrue(TEXT("arrays shorter than the vertex count are dropped"), Short.UV1.IsEmpty() && Short.Colors.IsEmpty());
 	return true;
 }
 

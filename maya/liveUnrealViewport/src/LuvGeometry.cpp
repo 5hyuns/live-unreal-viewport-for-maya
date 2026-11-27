@@ -11,7 +11,11 @@
 #include <maya/MGeometryExtractor.h>
 #include <maya/MHWGeometry.h>
 #pragma warning(pop)
+#include <maya/MColorArray.h>
+#include <maya/MFloatArray.h>
 #include <maya/MIntArray.h>
+#include <maya/MPlug.h>
+#include <maya/MStringArray.h>
 #include <maya/MObjectArray.h>
 #include <maya/MUuid.h>
 
@@ -45,6 +49,46 @@ uint64_t hashShading(const MObjectArray& shaders, const MIntArray& faceShader) {
 
 }  // namespace
 
+MString LuvGeometry::uv1SetOf(const MFnMesh& mesh) {
+    MStringArray sets;
+    mesh.getUVSetNames(sets);
+    const MString current = mesh.currentUVSetName();
+    for (unsigned i = 0; i < sets.length(); ++i)
+        if (sets[i] != current && mesh.numUVs(sets[i]) > 0) return sets[i];
+    return MString();
+}
+
+MString LuvGeometry::displayedColorSetOf(const MFnMesh& mesh) {
+    MStatus status;
+    MPlug display = mesh.findPlug("displayColors", true, &status);
+    if (!status || !display.asBool() || mesh.numColorSets() == 0) return MString();
+    const MString set = mesh.currentColorSetName();
+    return mesh.numColors(set) > 0 ? set : MString();
+}
+
+uint64_t LuvGeometry::extraHashOf(const MFnMesh& mesh) {
+    XXH64_state_t state;
+    XXH64_reset(&state, 0);
+    const MString uv1 = uv1SetOf(mesh);
+    if (uv1.length()) {
+        MFloatArray u, v;
+        mesh.getUVs(u, v, &uv1);
+        XXH64_update(&state, uv1.asChar(), uv1.length());
+        if (u.length()) XXH64_update(&state, &u[0], u.length() * sizeof(float));
+        if (v.length()) XXH64_update(&state, &v[0], v.length() * sizeof(float));
+    }
+    const MString colorSet = displayedColorSetOf(mesh);
+    if (colorSet.length()) {
+        // Per face-vertex, so both the color values and which face-vertex
+        // uses which color count. getFaceVertexColors is not const.
+        MColorArray colors;
+        const_cast<MFnMesh&>(mesh).getFaceVertexColors(colors, &colorSet);
+        XXH64_update(&state, colorSet.asChar(), colorSet.length());
+        if (colors.length()) XXH64_update(&state, &colors[0], colors.length() * sizeof(MColor));
+    }
+    return XXH64_digest(&state);
+}
+
 LuvGeometry::LuvGeometry(const MDagPath& shape) : shape_(shape) {
     MStatus status;
     MFnMesh mesh(shape_, &status);
@@ -76,6 +120,18 @@ LuvGeometry::LuvGeometry(const MDagPath& shape) : shape_(shape) {
         MString uvSet = mesh.currentUVSetName();
         uvDesc_ = std::make_unique<MVertexBufferDescriptor>(uvSet, MGeometry::kTexture, MGeometry::kFloat, 2);
         requirements_->addVertexRequirement(*uvDesc_);
+        const MString uv1 = uv1SetOf(mesh);
+        if (uv1.length()) {
+            uv1Desc_ = std::make_unique<MVertexBufferDescriptor>(uv1, MGeometry::kTexture, MGeometry::kFloat, 2);
+            requirements_->addVertexRequirement(*uv1Desc_);
+            hasUv1_ = true;
+        }
+    }
+    const MString colorSet = displayedColorSetOf(mesh);
+    if (colorSet.length()) {
+        colorDesc_ = std::make_unique<MVertexBufferDescriptor>(colorSet, MGeometry::kColor, MGeometry::kFloat, 4);
+        requirements_->addVertexRequirement(*colorDesc_);
+        hasColors_ = true;
     }
 
     const unsigned faceCount = faceShader.length();
@@ -160,6 +216,14 @@ bool LuvGeometry::writeUv0(float* dst) const {
     return extractor_->populateVertexBuffer(dst, vertexCount_, *uvDesc_) == MS::kSuccess;
 }
 
+bool LuvGeometry::writeUv1(float* dst) const {
+    return ok_ && hasUv1_ && extractor_->populateVertexBuffer(dst, vertexCount_, *uv1Desc_) == MS::kSuccess;
+}
+
+bool LuvGeometry::writeColors(float* dst) const {
+    return ok_ && hasColors_ && extractor_->populateVertexBuffer(dst, vertexCount_, *colorDesc_) == MS::kSuccess;
+}
+
 bool LuvGeometry::writePositions(float* dst) const {
     return ok_ && extractor_->populateVertexBuffer(dst, vertexCount_, *positionDesc_) == MS::kSuccess;
 }
@@ -169,7 +233,7 @@ bool LuvGeometry::writeNormals(float* dst) const {
 }
 
 uint64_t LuvGeometry::topologyHash(uint32_t vertexCount, const std::vector<LuvGeometrySection>& sections,
-                                   const float* uv0) {
+                                   const float* uv0, const float* uv1, const float* colors) {
     XXH64_state_t state;
     XXH64_reset(&state, 0);
     XXH64_update(&state, &vertexCount, sizeof(vertexCount));
@@ -178,6 +242,10 @@ uint64_t LuvGeometry::topologyHash(uint32_t vertexCount, const std::vector<LuvGe
         XXH64_update(&state, &s.indexCount, sizeof(s.indexCount));
     }
     XXH64_update(&state, uv0, size_t(vertexCount) * 2 * sizeof(float));
+    const uint8_t present = uint8_t((uv1 ? 1 : 0) | (colors ? 2 : 0));
+    XXH64_update(&state, &present, 1);
+    if (uv1) XXH64_update(&state, uv1, size_t(vertexCount) * 2 * sizeof(float));
+    if (colors) XXH64_update(&state, colors, size_t(vertexCount) * 4 * sizeof(float));
     return XXH64_digest(&state);
 }
 
@@ -249,6 +317,7 @@ void readCounts(const MFnMesh& mesh, LuvPointMap& map, bool countNormals = true)
     if (countNormals) map.normals = mesh.numNormals();
     map.uvs = mesh.numUVs();
     map.uvHash = uvHashOf(mesh, map.uvs);
+    map.extraHash = LuvGeometry::extraHashOf(mesh);
 }
 
 // Runs body(begin, end) over [0, count) in chunks on several threads; the
@@ -443,7 +512,8 @@ bool LuvGeometry::pointMapHolds(const MDagPath& shape, const LuvPointMap& map, b
     now.normals = map.normals;
     readCounts(mesh, now, countNormals);
     return now.vertices == map.vertices && now.polygons == map.polygons && now.faceVertices == map.faceVertices &&
-           now.normals == map.normals && now.uvs == map.uvs && now.uvHash == map.uvHash;
+           now.normals == map.normals && now.uvs == map.uvs && now.uvHash == map.uvHash &&
+           now.extraHash == map.extraHash;
 }
 
 bool LuvGeometry::readPose(const MDagPath& shape, const LuvPointMap& map, float* positions, float* normals,

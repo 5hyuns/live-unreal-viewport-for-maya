@@ -77,11 +77,15 @@ UTexture2D* FLuvFileTextures::Get(const FString& File, const FLook& Look, FStrin
 	}
 
 	// Built as an import would build it: from source pixels, so the editor
-	// makes the mipmaps and the compression the parameter expects.
+	// makes the mipmaps, in the colour space the parameter expects.
 	UTexture2D* Texture = NewObject<UTexture2D>(GetTransientPackage(), NAME_None, RF_Transient);
 	Texture->Source.Init(Image);
 	Texture->SRGB = Look.bSRGB;
 	Texture->CompressionSettings = Look.Compression;
+	// Kept uncompressed: the pixels are the file's, as Maya shows them (block
+	// compression blurs small or saturated detail), and nothing waits for an
+	// encoder when the file changes.
+	Texture->CompressionNone = true;
 	Texture->MipGenSettings = TMGS_FromTextureGroup;
 	Texture->PostEditChange();
 	// Drawn in the next frame, so a playblast frame never shows it half built.

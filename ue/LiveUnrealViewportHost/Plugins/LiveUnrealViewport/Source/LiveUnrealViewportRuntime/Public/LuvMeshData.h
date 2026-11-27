@@ -2,7 +2,8 @@
 //
 // The conversion from the wire arrays (Maya values) to these structs is the
 // only place mesh data changes convention: positions and normals through the
-// basis change, V of the UVs flipped (Maya's V runs up, UE's runs down).
+// basis change, V of the UVs flipped (Maya's V runs up, UE's runs down),
+// colors clamped to 0..1 and kept linear.
 // Triangle index order stays as Maya sends it.
 #pragma once
 
@@ -25,6 +26,8 @@ struct FLuvMeshTopologyData
 	uint32 NumVertices = 0;
 	TArray<uint32> Indices;
 	TArray<FVector2f> UV0;
+	TArray<FVector2f> UV1;  // empty when Maya sent none
+	TArray<FColor> Colors;  // linear values in 8 bits (no sRGB curve); empty when Maya sent none
 	TArray<FLuvMeshSection> Sections;
 	FBox3f LocalBounds = FBox3f(ForceInit);
 };
@@ -44,7 +47,8 @@ namespace LuvMeshConvert
 {
 LIVEUNREALVIEWPORTRUNTIME_API void Topology(LuvCoords::EMayaUp Up, uint64 Hash, uint32 NumVertices,
 	std::span<const uint32> Indices, std::span<const float> UV0, std::span<const luv::protocol::MeshSection> Sections,
-	const float BoundsMin[3], const float BoundsMax[3], FLuvMeshTopologyData& Out);
+	const float BoundsMin[3], const float BoundsMax[3], FLuvMeshTopologyData& Out,
+	std::span<const float> UV1 = {}, std::span<const float> Colors = {});
 
 // Tangents (float x 4 per vertex, w = bitangent sign in Maya's handedness)
 // and Indices may be empty. Without tangents, a tangent orthogonal to each

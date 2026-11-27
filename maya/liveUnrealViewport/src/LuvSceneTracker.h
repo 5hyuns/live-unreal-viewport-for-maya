@@ -207,6 +207,8 @@ private:
         uint64_t indicesHash = 0;
         std::vector<uint32_t> indices;
         std::vector<float> uv0;
+        std::vector<float> uv1, colors;  // empty = not sent
+        bool colorsOverwrite = false;  // the colors take the place of the material color
         std::vector<float> positions, normals;  // the frame stream
         uint32_t vertexCount = 0;
         bool throughMap = false;               // read through the node's point map, not extracted

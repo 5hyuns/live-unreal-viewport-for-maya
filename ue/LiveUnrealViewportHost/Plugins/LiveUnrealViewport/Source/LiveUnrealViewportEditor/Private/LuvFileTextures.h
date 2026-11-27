@@ -1,8 +1,8 @@
 // Image files on disk (the texture files of a Maya scene) as transient
 // textures, so a texture parameter can name a file as well as a UE asset.
 //
-// A texture is built like an imported one (mipmaps, the compression and
-// colour space asked for), kept while its file stays the same and built
+// A texture is built like an imported one (mipmaps, the colour space and
+// kind asked for, but uncompressed), kept while its file stays the same and built
 // again when the file's time stamp changes. Nothing is saved to the project.
 #pragma once
 

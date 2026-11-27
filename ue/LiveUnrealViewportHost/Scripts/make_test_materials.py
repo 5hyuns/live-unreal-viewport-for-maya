@@ -10,6 +10,7 @@
   M_LuvTestRed      unlit; Color (vector) -> emissive, default (1, 0, 0)
   M_LuvTestGreen    unlit; Color (vector) -> emissive, default (0, 1, 0)
   M_LuvTestBlue     unlit; Color (vector) -> emissive, default (0, 0, 1)
+  M_LuvTestUv1      unlit; emissive = (U, V, 0) of the mesh's second UV channel
 
 Run inside the editor:
   UnrealEditor-Cmd <uproject> -nullrhi -unattended -ExecutePythonScript=<this file>
@@ -79,4 +80,20 @@ make_params()
 make_unlit("M_LuvTestRed", (1.0, 0.0, 0.0))
 make_unlit("M_LuvTestGreen", (0.0, 1.0, 0.0))
 make_unlit("M_LuvTestBlue", (0.0, 0.0, 1.0))
+
+
+def make_uv1():
+    path, m = new_material("M_LuvTestUv1")
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    uv = edit.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -600, 0)
+    uv.set_editor_property("coordinate_index", 1)
+    zero = edit.create_material_expression(m, unreal.MaterialExpressionConstant, -600, 150)
+    color = edit.create_material_expression(m, unreal.MaterialExpressionAppendVector, -300, 0)
+    edit.connect_material_expressions(uv, "", color, "A")
+    edit.connect_material_expressions(zero, "", color, "B")
+    edit.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    save(path, m)
+
+
+make_uv1()
 unreal.SystemLibrary.quit_editor()
