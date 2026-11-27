@@ -250,6 +250,7 @@ private:
     static void onDagChanged(MDagMessage::DagMessage msg, MDagPath& child, MDagPath& parent, void* clientData);
     static void onConnection(MPlug& src, MPlug& dst, bool made, void* clientData);
     static void onSceneReset(void* clientData);
+    static void onNameChanged(MObject& node, const MString& previousName, void* clientData);
     static void onDirtyPlug(MObject& node, MPlug& plug, void* clientData);
     static void onAttributeChanged(MNodeMessage::AttributeMessage msg, MPlug& plug, MPlug& other, void* clientData);
     static bool isStructuralPlug(const MPlug& plug);
@@ -261,6 +262,7 @@ private:
     bool active_ = false;
     bool fullSync_ = true;
     bool structureDirty_ = true;
+    bool slotIdsStale_ = false;  // a shading group moved to another namespace: its slot id changed
     bool timeDependenceDirty_ = true;
     bool timeChanged_ = false;
     bool timeChangedThisDraw_ = false;

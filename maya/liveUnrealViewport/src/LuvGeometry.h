@@ -118,7 +118,8 @@ public:
                          uint32_t* indices);
 
     // Stable id of a shading group for this Maya session and across sessions:
-    // a hash of its node UUID.
+    // a hash of its node UUID and its namespace (copies of one referenced
+    // file share UUIDs).
     static uint64_t slotIdOf(const MObject& shadingGroup);
 
     // Hash of an array, used to tell whether a pose or the triangles changed.

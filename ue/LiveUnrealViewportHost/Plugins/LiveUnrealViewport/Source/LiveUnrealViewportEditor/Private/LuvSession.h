@@ -20,6 +20,7 @@
 #include "Containers/Queue.h"
 #include "LuvCoords.h"
 #include "LuvFrameRenderer.h"
+#include "LuvMaterialSlots.h"
 #include "LuvPlayblast.h"
 #include "LuvSceneReplica.h"
 #include "HAL/Runnable.h"
@@ -114,6 +115,7 @@ private:
 	TUniquePtr<FLuvWorldAdvance> WorldAdvance;
 	TUniquePtr<FLuvMaterialPicker> MaterialPicker;
 	TArray<FString> MaterialListFolders;  // Command(ListMaterials) not answered yet
+	FLuvMaterialListWatch MaterialListWatch;
 	TQueue<FIoEvent, EQueueMode::Spsc> IoEvents;
 	FEvent* IoEventQueued = nullptr;  // triggered by the IO thread after each Enqueue
 

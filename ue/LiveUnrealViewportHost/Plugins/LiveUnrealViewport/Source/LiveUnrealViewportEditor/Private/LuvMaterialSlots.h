@@ -4,6 +4,8 @@
 // errors, warnings). Game thread only.
 #pragma once
 
+#include <atomic>
+
 #include "CoreMinimal.h"
 #include "LuvProtocolInclude.h"
 #include "UObject/GCObject.h"
@@ -35,6 +37,40 @@ struct FLuvMaterialInfo
 // content folder ("" = /Game), subfolders too, sorted: the answer to
 // Command(ListMaterials).
 TArray<FString> LuvListMaterials(const FString& Folder);
+
+// Sends UE's material list to Maya again when material or material instance
+// assets are added, removed or renamed while Maya is connected, once the
+// changes have been quiet for kQuietSeconds, so Maya's automatic match
+// follows materials made or renamed in UE.
+class FLuvMaterialListWatch
+{
+public:
+	static constexpr double kQuietSeconds = 0.5;
+
+	~FLuvMaterialListWatch() { Stop(); }
+	void Start();  // listens to the asset registry
+	void Stop();   // stops listening and forgets the folder
+
+	// The list just sent to Maya for Folder.
+	void Answered(const FString& Folder, const FString& Paths);
+	// A material asset changed at Now (FPlatformTime::Seconds()).
+	void Changed(double Now);
+	// True once when the list of the folder Maya last asked for should be
+	// built again (Folder gets it): a change, then kQuietSeconds of quiet.
+	bool Due(double Now, FString& Folder);
+	// The list last sent; a rebuilt list goes out only when it differs.
+	const FString& LastPaths() const { return Paths; }
+
+	static bool IsMaterialClass(const FTopLevelAssetPath& Class);
+
+private:
+	void OnAsset(const FAssetData& Asset);
+
+	FString Folder;
+	FString Paths;
+	std::atomic<double> ChangedAt{-1.0};  // asset registry events may come from other threads
+	FDelegateHandle Added, Removed, Renamed;
+};
 
 // An error (sent as NodeError for the slot) or a warning (sent as a Log event).
 struct FLuvSlotProblem

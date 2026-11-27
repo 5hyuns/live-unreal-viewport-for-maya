@@ -10,13 +10,16 @@ object paths (/Game/Chars/MI_Skin.MI_Skin). Names are compared as keys:
          _Mat or _Inst
   both:  lower case, without '_', '-', '.' and spaces
 
-A UE material is a candidate when its key equals the key of the group's name
-or of its shader's name. Candidates are ranked (first wins):
+A UE material is a candidate when its key equals the key of the shader's
+(Maya material's) name or of its group's name. Only when neither name has a
+candidate are the names tried again without the number Maya appends to keep
+names unique (skin1, skin_SG1, hero:skin2 -> skin). Candidates are ranked
+(first wins):
   1. under the folder hint given for the group's namespace
-  2. its asset name equals the group's or shader's name without namespace
+  2. its asset name equals the shader's or group's name without namespace
      (case and all)
-  3. a material instance (MI_/MIC_) before a material
-  4. matched through the group's name before the shader's name
+  3. matched through the shader's name before the group's name
+  4. a material instance (MI_/MIC_) before a material
   5. the shorter path, then alphabetical
 """
 import re
@@ -26,6 +29,7 @@ MAYA_PREFIXES = ("mi_", "m_", "mat_", "mtl_")
 UE_PREFIXES = ("mic_", "mi_", "m_", "mat_")
 UE_SUFFIXES = ("_mat", "_inst")
 _SEPARATORS = re.compile(r"[_\-.\s]+")
+_TRAILING_DIGITS = re.compile(r"[_\-.\s]*\d+$")
 
 AUTO, AMBIGUOUS, NONE, MANUAL = "auto", "auto-ambiguous", "none", "manual"
 
@@ -55,6 +59,20 @@ def _squash(text):
 def maya_key(name):
     lower = strip_namespace(name).lower()
     lower = _drop_suffix(lower, MAYA_SUFFIXES)
+    lower = _drop_prefix(lower, MAYA_PREFIXES)
+    return _squash(lower)
+
+
+def _drop_number(lower):
+    short = _TRAILING_DIGITS.sub("", lower)
+    return short if short else lower
+
+
+def maya_key_without_number(name):
+    """The key with the number Maya appends removed, before and after the
+    group suffix: skin1, skin_SG1, skin2SG -> skin."""
+    lower = _drop_number(strip_namespace(name).lower())
+    lower = _drop_number(_drop_suffix(lower, MAYA_SUFFIXES))
     lower = _drop_prefix(lower, MAYA_PREFIXES)
     return _squash(lower)
 
@@ -94,12 +112,15 @@ class Index(object):
     def candidates(self, group, shader="", folder=""):
         """Ranked candidate paths for a group (best first)."""
         seen = {}
-        for via, name in ((0, group), (1, shader)):
-            if not name:
-                continue
-            for p in self.by_key.get(maya_key(name), ()):
-                if p not in seen or via < seen[p][0]:
-                    seen[p] = (via, strip_namespace(name))
+        for key_of in (maya_key, maya_key_without_number):
+            for via, name in ((0, shader), (1, group)):
+                if not name:
+                    continue
+                for p in self.by_key.get(key_of(name), ()):
+                    if p not in seen or via < seen[p][0]:
+                        seen[p] = (via, strip_namespace(name))
+            if seen:
+                break
         if not seen:
             return []
         folder = folder.rstrip("/") + "/" if folder else ""
@@ -109,8 +130,8 @@ class Index(object):
             return (
                 0 if folder and path.startswith(folder) else 1,
                 0 if asset_name(path) == plain else 1,
-                0 if is_instance(path) else 1,
                 via,
+                0 if is_instance(path) else 1,
                 len(path),
                 path,
             )

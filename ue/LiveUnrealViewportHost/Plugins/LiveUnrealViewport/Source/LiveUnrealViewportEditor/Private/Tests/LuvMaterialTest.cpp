@@ -2,8 +2,12 @@
 // /Game/LuvTests/Materials (Scripts/make_test_materials.py). Run with:
 //   UnrealEditor-Cmd <uproject> -nullrhi -unattended
 //     -ExecCmds="Automation RunTests LiveUnrealViewport.Material" -testexit="Automation Test Queue Empty"
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture.h"
+#include "HAL/PlatformTime.h"
 #include "LuvMaterialSlots.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/AutomationTest.h"
@@ -240,6 +244,59 @@ bool FLuvMaterialListTest::RunTest(const FString&)
 			Path.StartsWith(TEXT("/Game/LuvTests/Materials/")));
 	}
 	TestEqual(TEXT("a folder without materials gives none"), LuvListMaterials(TEXT("/Game/NoSuchFolder")).Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMaterialListWatchTest, "LiveUnrealViewport.Material.ListWatch", LUV_TEST_FLAGS)
+bool FLuvMaterialListWatchTest::RunTest(const FString&)
+{
+	const double Quiet = FLuvMaterialListWatch::kQuietSeconds;
+	{
+		FLuvMaterialListWatch Watch;
+		FString Folder;
+		Watch.Changed(10.0);
+		TestFalse(TEXT("nothing is due before Maya asked for a list"), Watch.Due(20.0, Folder));
+		Watch.Answered(TEXT("/Game"), TEXT("/Game/A.A"));
+		TestEqual(TEXT("the list sent is kept"), Watch.LastPaths(), FString(TEXT("/Game/A.A")));
+		Watch.Changed(30.0);
+		TestFalse(TEXT("not due while changes are recent"), Watch.Due(30.0 + Quiet * 0.5, Folder));
+		Watch.Changed(30.0 + Quiet * 0.5);
+		TestFalse(TEXT("a later change waits again"), Watch.Due(30.0 + Quiet * 1.2, Folder));
+		TestTrue(TEXT("due after the quiet time"), Watch.Due(30.0 + Quiet * 1.6, Folder));
+		TestEqual(TEXT("for the folder Maya asked for"), Folder, FString(TEXT("/Game")));
+		TestFalse(TEXT("due once per change"), Watch.Due(40.0, Folder));
+		Watch.Stop();
+		Watch.Changed(50.0);
+		TestFalse(TEXT("nothing is due after the session ends"), Watch.Due(60.0, Folder));
+	}
+
+	TestTrue(TEXT("a material counts"), FLuvMaterialListWatch::IsMaterialClass(UMaterial::StaticClass()->GetClassPathName()));
+	TestTrue(TEXT("a material instance counts"),
+		FLuvMaterialListWatch::IsMaterialClass(UMaterialInstanceConstant::StaticClass()->GetClassPathName()));
+	TestFalse(TEXT("a texture does not"), FLuvMaterialListWatch::IsMaterialClass(UTexture::StaticClass()->GetClassPathName()));
+
+	// A material made in UE reaches the watch through the asset registry and
+	// shows in the list; deleting it changes the list again.
+	FLuvMaterialListWatch Watch;
+	Watch.Start();
+	Watch.Answered(TEXT("/Game/LuvTests"), TEXT(""));
+	const FString Name = TEXT("M_LuvWatchTest");
+	UPackage* Package = CreatePackage(*(FString(TEXT("/Game/LuvTests/Watch/")) + Name));
+	// Not transient: the registry takes only real assets. Never saved; deleted below.
+	UMaterial* Material = NewObject<UMaterial>(Package, *Name, RF_Public | RF_Standalone);
+	FAssetRegistryModule::AssetCreated(Material);
+	FString Folder;
+	TestTrue(TEXT("a new material is a change"), Watch.Due(FPlatformTime::Seconds() + Quiet * 2.0, Folder));
+	TestTrue(TEXT("the list holds the new material"),
+		LuvListMaterials(Folder).Contains(Material->GetPathName()));
+	// Deleting in UE removes the registry entry and the object.
+	const FString Path = Material->GetPathName();
+	FAssetRegistryModule::AssetDeleted(Material);
+	Material->ClearFlags(RF_Public | RF_Standalone);
+	Material->MarkAsGarbage();
+	TestTrue(TEXT("a deleted material is a change"), Watch.Due(FPlatformTime::Seconds() + Quiet * 2.0, Folder));
+	TestFalse(TEXT("the list no longer holds it"), LuvListMaterials(Folder).Contains(Path));
+	Watch.Stop();
 	return true;
 }
 

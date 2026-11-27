@@ -475,6 +475,7 @@ void FLuvSession::OnConnected(uint32 Pid)
 	}
 	WorldAdvance->Begin();
 	Status.WorldAdvanceMode = WorldAdvance->ActiveMode();
+	MaterialListWatch.Start();
 	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya connected (pid %u)."), Pid);
 }
 
@@ -483,6 +484,7 @@ void FLuvSession::OnDisconnected()
 	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya disconnected (pid %u)."), Status.MayaPid);
 	Status.bConnected = false;
 	Status.MayaPid = 0;
+	MaterialListWatch.Stop();
 	Playblast.OnDisconnect();
 	Status.bPlayblast = false;
 	bHoldingFrame = false;
@@ -772,10 +774,12 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 }
 
 // Answers each Command(ListMaterials) with the material and material
-// instance assets under its folder (subfolders too), sorted by path.
+// instance assets under its folder (subfolders too), sorted by path, and
+// sends the last asked folder's list again when material assets changed and
+// the list differs from the one Maya has.
 void FLuvSession::PostMaterialLists()
 {
-	if (MaterialListFolders.Num() == 0 || !Status.bConnected)
+	if (!Status.bConnected)
 	{
 		MaterialListFolders.Reset();
 		return;
@@ -786,6 +790,24 @@ void FLuvSession::PostMaterialLists()
 		Answers.Emplace(Folder, FString::Join(LuvListMaterials(Folder), TEXT("\n")));
 	}
 	MaterialListFolders.Reset();
+	FString Again;
+	if (Answers.Num() == 0 && MaterialListWatch.Due(FPlatformTime::Seconds(), Again))
+	{
+		FString Paths = FString::Join(LuvListMaterials(Again), TEXT("\n"));
+		if (Paths != MaterialListWatch.LastPaths())
+		{
+			UE_LOG(LogLiveUnrealViewport, Log, TEXT("Materials under %s changed: sending the list again."), *Again);
+			Answers.Emplace(Again, MoveTemp(Paths));
+		}
+	}
+	if (Answers.Num() == 0)
+	{
+		return;
+	}
+	for (const TPair<FString, FString>& Answer : Answers)
+	{
+		MaterialListWatch.Answered(Answer.Key, Answer.Value);
+	}
 	Server->postEvents([&Answers](RecordWriter& W)
 	{
 		for (const TPair<FString, FString>& Answer : Answers)

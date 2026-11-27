@@ -3,6 +3,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 
 #include "Engine/Texture.h"
+#include "HAL/PlatformTime.h"
 #include "LuvLog.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
@@ -319,4 +320,72 @@ TArray<FString> LuvListMaterials(const FString& Folder)
 	}
 	Paths.Sort();
 	return Paths;
+}
+
+void FLuvMaterialListWatch::Start()
+{
+	if (Added.IsValid())
+	{
+		return;
+	}
+	IAssetRegistry& Registry = IAssetRegistry::GetChecked();
+	Added = Registry.OnAssetAdded().AddRaw(this, &FLuvMaterialListWatch::OnAsset);
+	Removed = Registry.OnAssetRemoved().AddRaw(this, &FLuvMaterialListWatch::OnAsset);
+	Renamed = Registry.OnAssetRenamed().AddLambda([this](const FAssetData& Asset, const FString&) { OnAsset(Asset); });
+}
+
+void FLuvMaterialListWatch::Stop()
+{
+	if (Added.IsValid())
+	{
+		if (IAssetRegistry* Registry = IAssetRegistry::Get())
+		{
+			Registry->OnAssetAdded().Remove(Added);
+			Registry->OnAssetRemoved().Remove(Removed);
+			Registry->OnAssetRenamed().Remove(Renamed);
+		}
+		Added.Reset();
+		Removed.Reset();
+		Renamed.Reset();
+	}
+	Folder.Reset();
+	Paths.Reset();
+	ChangedAt = -1.0;
+}
+
+void FLuvMaterialListWatch::Answered(const FString& InFolder, const FString& InPaths)
+{
+	Folder = InFolder;
+	Paths = InPaths;
+}
+
+void FLuvMaterialListWatch::Changed(double Now)
+{
+	ChangedAt = Now;
+}
+
+bool FLuvMaterialListWatch::Due(double Now, FString& OutFolder)
+{
+	double At = ChangedAt.load();
+	if (Folder.IsEmpty() || At < 0.0 || Now - At < kQuietSeconds)
+	{
+		return false;
+	}
+	ChangedAt.compare_exchange_strong(At, -1.0);  // a change since keeps its own wait
+	OutFolder = Folder;
+	return true;
+}
+
+bool FLuvMaterialListWatch::IsMaterialClass(const FTopLevelAssetPath& Class)
+{
+	return Class == UMaterial::StaticClass()->GetClassPathName() ||
+		   Class == UMaterialInstanceConstant::StaticClass()->GetClassPathName();
+}
+
+void FLuvMaterialListWatch::OnAsset(const FAssetData& Asset)
+{
+	if (IsMaterialClass(Asset.AssetClassPath))
+	{
+		Changed(FPlatformTime::Seconds());
+	}
 }

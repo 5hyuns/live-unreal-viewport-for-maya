@@ -183,9 +183,18 @@ uint64_t LuvGeometry::topologyHash(uint32_t vertexCount, const std::vector<LuvGe
 
 uint64_t LuvGeometry::slotIdOf(const MObject& shadingGroup) {
     if (shadingGroup.isNull()) return 0;
+    // A file referenced twice gives both copies of a node the same UUID, so
+    // the namespace is part of the id: heroA:skin_SG and heroB:skin_SG are
+    // two slots and may hold different UE materials.
+    MFnDependencyNode fn(shadingGroup);
     unsigned char bytes[16];
-    MFnDependencyNode(shadingGroup).uuid().get(bytes);
+    fn.uuid().get(bytes);
     uint64_t id = XXH64(bytes, sizeof(bytes), 0);
+    const MString ns = fn.parentNamespace();
+    if (ns.length()) {
+        const char* text = ns.asUTF8();
+        id = XXH64(text, std::strlen(text), id);
+    }
     return id ? id : 1;  // 0 is reserved for "no shading group"
 }
 

@@ -180,10 +180,12 @@ def request_list(folder=""):
 
 
 def on_material_event():
-    """Run by the plug-in's material callback: matches again when a new list came."""
+    """Run by the plug-in's material callback when UE sent its list: matches
+    again when the list changed. An empty list is a real answer (UE has no
+    materials there any more), so automatic groups go back to the default."""
     paths = cmds.liveUnrealViewport(ueMaterials=True) or []
     key = tuple(paths)
-    if paths and key != _list_seen[0]:
+    if key != _list_seen[0]:
         _list_seen[0] = key
         if enabled():
             auto_match(paths)

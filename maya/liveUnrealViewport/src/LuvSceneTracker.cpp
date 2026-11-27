@@ -205,6 +205,8 @@ void LuvSceneTracker::registerGlobalCallbacks() {
     keep(MDGMessage::addNodeRemovedCallback(onNodeAddedOrRemoved, "dagNode", this, &status));
     keep(MDagMessage::addAllDagChangesCallback(onDagChanged, this, &status));
     keep(MDGMessage::addConnectionCallback(onConnection, this, &status));
+    MObject everyNode;
+    keep(MNodeMessage::addNameChangedCallback(everyNode, onNameChanged, this, &status));
     keep(MSceneMessage::addCallback(MSceneMessage::kAfterNew, onSceneReset, this, &status));
     keep(MSceneMessage::addCallback(MSceneMessage::kAfterOpen, onSceneReset, this, &status));
 }
@@ -249,6 +251,21 @@ void LuvSceneTracker::onConnection(MPlug& src, MPlug& dst, bool, void* clientDat
         self->dirtyShapes_.insert(MObjectHandle(node).hashCode());
         self->shadingChangedShapes_.insert(MObjectHandle(node).hashCode());
     }
+}
+
+// A shading group's slot id holds its namespace, so renaming a namespace (or
+// moving a group into another one) gives the group a new id: every mesh is
+// extracted again so its sections name the new ids. New nodes (no previous
+// name) are not a move.
+void LuvSceneTracker::onNameChanged(MObject& node, const MString& previousName, void* clientData) {
+    if (!node.hasFn(MFn::kShadingEngine) || previousName.length() == 0) return;
+    auto namespaceOf = [](const MString& name) {
+        const int colon = name.rindexW(':');
+        return colon < 0 ? MString() : name.substringW(0, colon - 1);
+    };
+    if (namespaceOf(previousName) == namespaceOf(MFnDependencyNode(node).name())) return;
+    static_cast<LuvSceneTracker*>(clientData)->slotIdsStale_ = true;
+    M3dView::scheduleRefreshAllViews();
 }
 
 void LuvSceneTracker::onSceneReset(void* clientData) {
@@ -465,6 +482,11 @@ void LuvSceneTracker::update() {
     if (timeDependenceDirty_) {
         timeDependenceDirty_ = false;
         computeTimeDependence();
+    }
+    if (slotIdsStale_) {
+        slotIdsStale_ = false;
+        for (auto& [key, node] : nodes_)
+            if (node->kind == NodeKind::Mesh) node->geometryDirty = node->shadingChanged = true;
     }
     timeChangedThisDraw_ = timeChanged_;
     if (dirtyShapes_.empty() && dirtyTransforms_.empty() && !timeChanged_) return;

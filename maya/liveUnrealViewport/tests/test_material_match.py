@@ -77,10 +77,44 @@ class MatchTest(unittest.TestCase):
         b = self.index.match("heroB:sub:skin_SG")
         self.assertEqual(a, b)
 
-    def test_group_name_before_shader_name(self):
+    def test_shader_name_before_group_name(self):
         status, path, found = self.index.match("ground_SG", "glass")
-        self.assertEqual(path, "/Game/Env/M_Ground.M_Ground")
+        self.assertEqual(path, "/Game/Env/Glass.Glass")
+        self.assertEqual(found[-1], "/Game/Env/M_Ground.M_Ground")
         self.assertEqual(status, mm.AMBIGUOUS)
+
+    def test_shader_name_before_instance(self):
+        index = mm.Index(["/Game/A/MI_Skin.MI_Skin", "/Game/A/M_Cloth.M_Cloth"])
+        self.assertEqual(index.match("skin_SG", "cloth")[1], "/Game/A/M_Cloth.M_Cloth")
+
+    def test_prefixes_and_suffixes_in_any_case(self):
+        index = mm.Index(["/Game/A/M_Skin.M_Skin"])
+        for shader in ("skin", "SKIN", "M_skin", "m_Skin", "MI_Skin", "skin_MAT", "Skin_mat", "skin_Mtl",
+                       "skin_SHD", "Skin_Shader", "hero:M_Skin_MAT"):
+            self.assertEqual(index.match("x_SG", shader)[:2], (mm.AUTO, "/Game/A/M_Skin.M_Skin"), shader)
+        for group in ("skin_SG", "skinSG", "SKIN_sg", "hero:skin_SG", "M_Skin_SG"):
+            self.assertEqual(index.match(group)[:2], (mm.AUTO, "/Game/A/M_Skin.M_Skin"), group)
+
+    def test_number_maya_appends(self):
+        index = mm.Index(["/Game/A/M_Skin.M_Skin", "/Game/A/MI_Eye_2.MI_Eye_2"])
+        for group, shader in (("skin_SG1", ""), ("skinSG2", ""), ("blinn2SG", "skin1"), ("x", "hero:skin12"),
+                              ("x", "skin_3")):
+            self.assertEqual(index.match(group, shader)[:2], (mm.AUTO, "/Game/A/M_Skin.M_Skin"), (group, shader))
+        # A name whose number is part of a UE name keeps it.
+        self.assertEqual(index.match("x", "eye_2")[1], "/Game/A/MI_Eye_2.MI_Eye_2")
+        # The number is dropped only when the full name has no candidate.
+        both = mm.Index(["/Game/A/M_Skin.M_Skin", "/Game/A/M_Skin1.M_Skin1"])
+        self.assertEqual(both.match("x", "skin1")[:2], (mm.AUTO, "/Game/A/M_Skin1.M_Skin1"))
+        self.assertEqual(mm.maya_key_without_number("skin_SG1"), "skin")
+        self.assertEqual(mm.maya_key_without_number("123"), "123")
+
+    def test_several_folders_without_hint_is_ambiguous(self):
+        index = mm.Index(["/Game/Chars/Hero/M_Skin.M_Skin", "/Game/Chars/Villain/M_Skin.M_Skin"])
+        status, path, found = index.match("hero:skin_SG", "skin")
+        self.assertEqual(status, mm.AMBIGUOUS)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(index.match("hero:skin_SG", "skin", "/Game/Chars/Villain")[1],
+                         "/Game/Chars/Villain/M_Skin.M_Skin")
 
     def test_folder_hints(self):
         hints = mm.parse_folder_hints(["hero=/Game/Chars/Hero", " villain = /Game/Chars/Villain "])

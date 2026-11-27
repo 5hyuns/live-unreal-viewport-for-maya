@@ -27,6 +27,10 @@
 //                   comma-separated list of object paths (default: the four
 //                   /Game/LuvTests/Materials test materials); only those under
 //                   the folder asked for are listed
+//   --material-list-change-after N --material-list-changed L
+//                   after the Nth request the list becomes L and is sent again
+//                   for the folder last asked for, unasked, as UE does when
+//                   materials are made, renamed or deleted there
 //   --ue-camera M   answer Command(PullUeCamera) with UeCamera; M is 17
 //                   comma-separated numbers: the camera world matrix (Maya
 //                   convention, row by row) and the horizontal FOV in degrees
@@ -141,21 +145,29 @@ int wmain(int argc, wchar_t** argv) {
     long long busyAfter = args.num(L"--busy-after", 0);
     long long stallAfter = args.num(L"--stall-after", 0);
     const std::string pickedPath = tools::narrow(args.str(L"--picked-path"));
+    auto splitList = [](const std::string& all) {
+        std::vector<std::string> items;
+        size_t start = 0;
+        while (start <= all.size()) {
+            const size_t comma = all.find(',', start);
+            const std::string item = all.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!item.empty()) items.push_back(item);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        return items;
+    };
     std::vector<std::string> materialList;
     {
         std::string all = tools::narrow(args.str(L"--material-list"));
         if (all.empty())
             all = "/Game/LuvTests/Materials/M_LuvTestRed.M_LuvTestRed,/Game/LuvTests/Materials/M_LuvTestGreen.M_LuvTestGreen,"
                   "/Game/LuvTests/Materials/M_LuvTestBlue.M_LuvTestBlue,/Game/LuvTests/Materials/M_LuvTestParams.M_LuvTestParams";
-        size_t start = 0;
-        while (start <= all.size()) {
-            const size_t comma = all.find(',', start);
-            const std::string item = all.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
-            if (!item.empty()) materialList.push_back(item);
-            if (comma == std::string::npos) break;
-            start = comma + 1;
-        }
+        materialList = splitList(all);
     }
+    const long long listChangeAfter = args.num(L"--material-list-change-after", 0);
+    const std::vector<std::string> changedList = splitList(tools::narrow(args.str(L"--material-list-changed")));
+    std::string lastListFolder;  // the folder Maya last asked for
     std::vector<double> ueCamera;
     {
         std::string text = tools::narrow(args.str(L"--ue-camera"));
@@ -316,6 +328,12 @@ int wmain(int argc, wchar_t** argv) {
         if (requestCount == forgetAfter) {
             for (auto& [id, entry] : meshes) entry.topologyHash = 0;
             if (!quiet) printf("  forgot every topology\n");
+        }
+        if (!listFolders.empty()) lastListFolder = listFolders.back();
+        if (requestCount == listChangeAfter) {
+            materialList = changedList;
+            if (!lastListFolder.empty() && listFolders.empty()) listFolders.push_back(lastListFolder);
+            if (!quiet) printf("  material list changed\n");
         }
         const bool anyEvents =
             !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) || !listFolders.empty() ||
