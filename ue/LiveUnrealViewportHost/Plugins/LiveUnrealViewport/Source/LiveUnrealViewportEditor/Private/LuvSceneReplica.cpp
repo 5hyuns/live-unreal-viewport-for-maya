@@ -4,6 +4,7 @@
 #include "Components/SceneComponent.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
+#include "HAL/FileManager.h"
 #include "LiveUnrealViewportRoot.h"
 #include "LuvLog.h"
 #include "LuvMeshComponent.h"
@@ -303,7 +304,11 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 	RecordView Record;
 	while (Reader.next(Record))
 	{
-		if (const NodeUpsertRecord* U = Record.as<NodeUpsertRecord>())
+		if (const TimeRecord* Time = Record.as<TimeRecord>())
+		{
+			MayaSeconds = Time->seconds;
+		}
+		else if (const NodeUpsertRecord* U = Record.as<NodeUpsertRecord>())
 		{
 			std::string_view Name;
 			Reader.string(U->name, Name);
@@ -431,12 +436,31 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 			Reader.string(A->assetPath, Path);
 			ApplyEngineActor(A->id, *Node, LuvProperties::ToString(Path), LuvProperties::ReadParams(Reader, Record, A->props), Out);
 		}
+		else if (const GpuCacheRecord* G = Record.as<GpuCacheRecord>())
+		{
+			FNode* Node = Nodes.Find(G->id);
+			if (!Node || !Node->Component || Node->Kind != uint32(NodeKind::GpuCache))
+			{
+				++Out.UnknownIds;
+				continue;
+			}
+			if (!validGpuCache(Reader, Record))
+			{
+				++Out.BadRecords;
+				continue;
+			}
+			std::string_view File, GeometryPath;
+			Reader.string(G->filePath, File);
+			Reader.string(G->geometryPath, GeometryPath);
+			ApplyGpuCache(G->id, *Node, LuvProperties::ToString(File), LuvProperties::ToString(GeometryPath), Out);
+		}
 		else if (Record.as<MaterialSlotRecord>())
 		{
 			ApplySlot(Reader, Record, Out);
 			bMaterialsChanged = true;
 		}
 	}
+	bMaterialsChanged |= UpdateGpuCaches(Up);
 	if (Reader.error())
 	{
 		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Request %llu has a malformed record list; the rest was skipped."),
@@ -498,7 +522,8 @@ void FLuvSceneReplica::Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Fl
 		return;
 	}
 
-	UClass* Class = Kind == uint32(NodeKind::Mesh) ? ULuvMeshComponent::StaticClass() : USceneComponent::StaticClass();
+	const bool bMesh = Kind == uint32(NodeKind::Mesh) || Kind == uint32(NodeKind::GpuCache);
+	UClass* Class = bMesh ? ULuvMeshComponent::StaticClass() : USceneComponent::StaticClass();
 	USceneComponent* Component = NewObject<USceneComponent>(Root, Class, ComponentName(Root, Class, Name), RF_Transient);
 	Component->SetMobility(EComponentMobility::Movable);
 	Component->SetupAttachment(Root->GetRootComponent());
@@ -517,6 +542,117 @@ void FLuvSceneReplica::Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Fl
 	}
 }
 
+namespace
+{
+template <class T>
+std::span<const T> Span(const TArray<T>& Array)
+{
+	return std::span<const T>(Array.GetData(), size_t(Array.Num()));
+}
+}  // namespace
+
+FLuvSceneReplica::FCacheFile& FLuvSceneReplica::OpenCacheFile(const FString& File)
+{
+	FCacheFile& Entry = CacheFiles.FindOrAdd(File);
+	if (!Entry.Cache)
+	{
+		Entry.Cache = MakeUnique<FLuvAbcCache>();
+		Entry.Stamp = IFileManager::Get().GetTimeStamp(*File);
+		Entry.Cache->Open(File, Entry.Error);
+		Entry.ReadFrame = INDEX_NONE;
+	}
+	return Entry;
+}
+
+void FLuvSceneReplica::ApplyGpuCache(uint64 Id, FNode& Node, const FString& File, const FString& GeometryPath, FApplyResult& Out)
+{
+	Node.CacheFile = File;
+	Node.CacheFrame = INDEX_NONE;
+	const FCacheFile& Entry = OpenCacheFile(File);
+	if (!Entry.Cache->IsOpen())
+	{
+		Out.NodeErrors.Add({Id, 2, FString::Printf(TEXT("the GPU cache is not shown in UE: %s"), *Entry.Error)});
+	}
+	else if (!GeometryPath.IsEmpty() && GeometryPath != TEXT("|"))
+	{
+		Out.NodeErrors.Add({Id, 4, FString::Printf(TEXT("UE shows the whole GPU cache file, not only %s"), *GeometryPath)});
+	}
+}
+
+bool FLuvSceneReplica::UpdateGpuCaches(LuvCoords::EMayaUp Up)
+{
+	bool bNewTopology = false;
+	for (TPair<uint64, FNode>& Pair : Nodes)
+	{
+		FNode& Node = Pair.Value;
+		ULuvMeshComponent* Mesh = Node.Kind == uint32(NodeKind::GpuCache) ? Cast<ULuvMeshComponent>(Node.Component) : nullptr;
+		FCacheFile* Entry = Mesh ? CacheFiles.Find(Node.CacheFile) : nullptr;
+		if (!Entry || !Entry->Cache || !Entry->Cache->IsOpen())
+		{
+			continue;
+		}
+		const int32 FrameIndex = Entry->Cache->FrameIndexAt(MayaSeconds);
+		if (FrameIndex == Node.CacheFrame && Up == Node.CacheUp)
+		{
+			continue;
+		}
+		if (Entry->ReadFrame != FrameIndex)
+		{
+			Entry->bReadOk = Entry->Cache->ReadAt(MayaSeconds, Entry->Frame);
+			Entry->ReadFrame = FrameIndex;
+		}
+		Node.CacheFrame = FrameIndex;
+		Node.CacheUp = Up;
+		if (!Entry->bReadOk)
+		{
+			continue;
+		}
+		const FLuvAbcFrame& Frame = Entry->Frame;
+		// The axes are part of what the topology holds (its bounds).
+		const uint64 TopologyHash = Frame.TopologyHash ^ (Up == LuvCoords::EMayaUp::Z ? 0x9E3779B97F4A7C15ull : 0ull);
+		if (!Mesh->HasTopology() || Mesh->GetTopologyHash() != TopologyHash)
+		{
+			const MeshSection Section{0, 0, uint32(Frame.Indices.Num())};
+			FLuvMeshTopologyData Topology;
+			LuvMeshConvert::Topology(Up, TopologyHash, Frame.NumVertices, Span(Frame.Indices), Span(Frame.UV0),
+				std::span<const MeshSection>(&Section, 1), Frame.BoundsMin, Frame.BoundsMax, Topology);
+			Mesh->SetTopology(MoveTemp(Topology));
+			bNewTopology = true;
+		}
+		FLuvMeshFrameData Data;
+		LuvMeshConvert::Frame(Up, TopologyHash, Frame.NumVertices, Span(Frame.Positions), Span(Frame.Normals), {}, {}, Data);
+		LuvMeshConvert::UvTangents(Mesh->GetTopology().UV0, Mesh->GetTopology().Indices, Data);
+		Mesh->ApplyFrame(MoveTemp(Data));
+	}
+	return bNewTopology;
+}
+
+void FLuvSceneReplica::ReloadChangedCacheFiles()
+{
+	for (TPair<FString, FCacheFile>& Pair : CacheFiles)
+	{
+		FCacheFile& Entry = Pair.Value;
+		const FDateTime Stamp = IFileManager::Get().GetTimeStamp(*Pair.Key);
+		if (Stamp == Entry.Stamp)
+		{
+			continue;
+		}
+		// Opened in place (the map is being walked).
+		Entry.Cache = MakeUnique<FLuvAbcCache>();
+		Entry.Stamp = Stamp;
+		Entry.Error.Reset();
+		Entry.Cache->Open(Pair.Key, Entry.Error);
+		Entry.ReadFrame = INDEX_NONE;
+		for (TPair<uint64, FNode>& Node : Nodes)
+		{
+			if (Node.Value.CacheFile == Pair.Key)
+			{
+				Node.Value.CacheFrame = INDEX_NONE;
+			}
+		}
+	}
+}
+
 void FLuvSceneReplica::AttachToParent(uint64 Id, FNode& Node)
 {
 	if (!Node.Component)
@@ -525,7 +661,7 @@ void FLuvSceneReplica::AttachToParent(uint64 Id, FNode& Node)
 	}
 	const FNode* Parent = Node.ParentId ? Nodes.Find(Node.ParentId) : nullptr;
 	USceneComponent* ParentComponent = Parent && Parent->Component ? Parent->Component.Get() : Root->GetRootComponent();
-	if (Node.Kind == uint32(NodeKind::Mesh) || Node.Kind == uint32(NodeKind::Light))
+	if (Node.Kind == uint32(NodeKind::Mesh) || Node.Kind == uint32(NodeKind::Light) || Node.Kind == uint32(NodeKind::GpuCache))
 	{
 		// A shape sits exactly where its transform is.
 		Node.Component->AttachToComponent(ParentComponent, FAttachmentTransformRules::SnapToTargetIncludingScale);
@@ -622,6 +758,7 @@ void FLuvSceneReplica::Clear()
 	FKeepLevelClean KeepClean(World);
 	DestroyNodes();
 	Materials.Clear();
+	CacheFiles.Empty();
 	if (IsValid(Root) && World)
 	{
 		World->DestroyActor(Root);

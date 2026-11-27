@@ -9,6 +9,7 @@
 #include <maya/MFnEnumAttribute.h>
 #include <maya/MFnDagNode.h>
 #include <maya/MFnDependencyNode.h>
+#include <maya/MFileObject.h>
 #include <maya/M3dView.h>
 #include <maya/MGlobal.h>
 #include <maya/MItDag.h>
@@ -40,6 +41,24 @@ namespace {
 
 constexpr const char* kMayaOnlyAttr = "luvMayaOnly";
 constexpr const char* kCollisionAttr = "luvCollision";
+constexpr const char* kGpuCacheType = "gpuCache";
+
+// The file a gpuCache node reads, resolved as Maya resolves it (project
+// folder, directory mapping), with forward slashes; the raw name when it
+// does not resolve.
+std::string gpuCacheFile(const MObject& node) {
+    MStatus status;
+    const MString raw = MFnDependencyNode(node).findPlug("cacheFileName", true, &status).asString();
+    if (!status || raw.length() == 0) return {};
+    MFileObject file;
+    file.setRawFullName(raw);
+    file.setResolveMethod(MFileObject::kInputFile);
+    MString path = file.exists() ? file.resolvedFullName() : file.expandedFullName();
+    if (path.length() == 0) path = raw;
+    std::string out = path.asUTF8();
+    std::replace(out.begin(), out.end(), '\\', '/');
+    return out;
+}
 
 // A set of Maya nodes (hash codes can collide, so handles are compared).
 class HandleSet {
@@ -537,6 +556,25 @@ void LuvSceneTracker::rebuild() {
         }
     }
 
+    for (MItDag it(MItDag::kDepthFirst, MFn::kPluginShape); !it.isDone(); it.next()) {
+        MObject shape = it.currentItem();
+        if (MFnDependencyNode(shape).typeName() != kGpuCacheType || !shapesDone.insert(shape)) continue;
+        MDagPathArray paths;
+        MDagPath::getAllPathsTo(shape, paths);
+        for (unsigned p = 0; p < paths.length(); ++p) {
+            const MDagPath& path = paths[p];
+            std::vector<MDagPath> ancestors;  // nearest first
+            for (MDagPath up = path; (up.pop(), up.length() > 0);) ancestors.push_back(up);
+            watchNode(shape, true, watched);
+            for (const MDagPath& a : ancestors) watchNode(a.node(), false, watched);
+            if (MFnDagNode(path).isIntermediateObject() || !path.isVisible()) continue;
+            uint64_t parentId = 0;
+            for (auto a = ancestors.rbegin(); a != ancestors.rend(); ++a)
+                parentId = ensureNode(*a, NodeKind::Transform, parentId)->id;
+            ensureNode(path, NodeKind::GpuCache, parentId);
+        }
+    }
+
     // Not-sent items are watched too (hidden ones as well), so that showing
     // or hiding one updates the list.
     notSent_ = notSent::collect([&](const MDagPath& path) {
@@ -792,6 +830,7 @@ void LuvSceneTracker::prepareMeshes() {
     }
     prepareLights();
     prepareEngineActors();
+    prepareGpuCaches();
 }
 
 bool LuvSceneTracker::deformersOnGpu() {
@@ -831,6 +870,45 @@ void LuvSceneTracker::prepareEngineActors() {
         n.actorSend = LuvEngineActorNode::read(n.path.node(), n.actor) &&
                       (fullSync_ || n.upsert || !n.actorSent || !(n.actor == n.sentActor));
     }
+}
+
+void LuvSceneTracker::prepareGpuCaches() {
+    for (auto& [key, node] : nodes_) {
+        Node& n = *node;
+        if (n.kind != NodeKind::GpuCache) continue;
+        n.cacheFile = gpuCacheFile(n.path.node());
+        n.cacheGeometry = MFnDependencyNode(n.path.node()).findPlug("cacheGeomPath", true).asString().asUTF8();
+        n.cacheSend = !n.cacheFile.empty() && (fullSync_ || n.upsert || !n.cacheSent || n.cacheFile != n.sentCacheFile ||
+                                               n.cacheGeometry != n.sentCacheGeometry);
+    }
+}
+
+void LuvSceneTracker::writeGpuCacheRecords(RecordWriter& w) const {
+    std::vector<const Node*> sending;
+    for (const auto& [key, node] : nodes_)
+        if (node->kind == NodeKind::GpuCache && node->cacheSend) sending.push_back(node.get());
+    std::sort(sending.begin(), sending.end(), [](const Node* a, const Node* b) { return a->id < b->id; });
+    for (const Node* n : sending) {
+        auto* r = w.begin<GpuCacheRecord>();
+        const StringRef file = w.appendString(n->cacheFile);
+        const StringRef geometry = w.appendString(n->cacheGeometry);
+        if (r) {
+            r->id = n->id;
+            r->filePath = file;
+            r->geometryPath = geometry;
+        }
+        w.end(r);
+    }
+}
+
+MString LuvSceneTracker::nodeName(uint64_t id) const {
+    for (const auto& [key, node] : nodes_) {
+        if (node->id != id) continue;
+        MDagPath shown = node->path;  // the transform, as the outliner shows it
+        if (node->kind != NodeKind::Transform && shown.length() > 1) shown.pop();
+        return shown.partialPathName();
+    }
+    return MString();
 }
 
 void LuvSceneTracker::writeEngineActorRecords(RecordWriter& w) const {
@@ -935,6 +1013,7 @@ void LuvSceneTracker::writeRecords(RecordWriter& w) const {
     writeMeshRecords(w);
     writeLightRecords(w);
     writeEngineActorRecords(w);
+    writeGpuCacheRecords(w);
     for (const QueuedCommand& q : commands_) {
         auto* c = w.begin<CommandRecord>();
         const StringRef argument = w.appendString(q.argument);
@@ -1063,6 +1142,13 @@ void LuvSceneTracker::commit() {
         node->actorSend = false;
         node->actorSent = true;
         node->sentActor = node->actor;
+    }
+    for (auto& [key, node] : nodes_) {
+        if (!node->cacheSend) continue;
+        node->cacheSend = false;
+        node->cacheSent = true;
+        node->sentCacheFile = node->cacheFile;
+        node->sentCacheGeometry = node->cacheGeometry;
     }
     for (auto& [id, slot] : slots_) {
         if (!slot.send) continue;

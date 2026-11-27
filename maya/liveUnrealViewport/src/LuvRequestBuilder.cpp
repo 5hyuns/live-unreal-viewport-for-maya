@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <set>
 #include <string>
 
 #include <maya/MGlobal.h>
@@ -83,11 +84,21 @@ void readUeEvents(ipc::ClientSession& client) {
         } else if (const auto* cam = rv.as<UeCameraEvent>()) {
             cameraPull::onUeCamera(cam->cameraWorld.m, cam->horizontalFovRadians);
         } else if (const auto* err = rv.as<NodeErrorEvent>()) {
-            // Node errors name a slot or a node; only slots are known here.
+            // Node errors name a slot or a node (a GPU cache UE cannot read,
+            // an engine actor it cannot place): a warning once per message.
             std::string_view message;
             rd.string(err->message, message);
-            if (!materialAttrs::shadingGroupOfSlot(err->id).isNull())
+            if (!materialAttrs::shadingGroupOfSlot(err->id).isNull()) {
                 materialAttrs::onSlotError(err->id, std::string(message));
+            } else {
+                static std::set<std::pair<uint64_t, std::string>> warned;
+                if (warned.emplace(err->id, std::string(message)).second) {
+                    MString text;
+                    text.setUTF8(std::string(message).c_str());
+                    const MString name = LuvSceneTracker::get().nodeName(err->id);
+                    MGlobal::displayWarning("Live Unreal Viewport: " + (name.length() ? name + ": " : MString()) + text);
+                }
+            }
         }
     });
 }

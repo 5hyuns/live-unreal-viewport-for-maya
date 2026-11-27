@@ -3,8 +3,9 @@
 //
 // Tracked set: every visible, non-intermediate mesh shape without
 // luvMayaOnly, every visible directional, point, spot and area light
-// without luvSendToUe off and every visible luvEngineActor, one node per DAG path (instances are separate
-// nodes), plus the ancestor transforms of those paths. Each node gets a u64 id that stays the
+// without luvSendToUe off, every visible luvEngineActor and every visible
+// gpuCache, one node per DAG path (instances are separate nodes), plus the
+// ancestor transforms of those paths. Each node gets a u64 id that stays the
 // same for the Maya session.
 //
 // Change sources:
@@ -35,7 +36,9 @@
 // marks the ones whose values differ from what UE holds, so keyed lights,
 // attribute edits and a new lightIntensityScale all reach UE without their
 // own change tracking. Engine actors are read the same way (asset path and
-// props), and an EngineActor record goes out when they differ.
+// props), and an EngineActor record goes out when they differ. GPU caches
+// send only their Alembic file (GpuCache record); UE reads the geometry at
+// Maya's time itself.
 #pragma once
 
 #include <maya/MCallbackIdArray.h>
@@ -103,6 +106,11 @@ public:
         LuvEngineActorValues actor, sentActor;
         bool actorSend = false;
         bool actorSent = false;
+        // GPU caches: the Alembic file and geometry path read by
+        // prepareMeshes() and what UE holds.
+        std::string cacheFile, cacheGeometry, sentCacheFile, sentCacheGeometry;
+        bool cacheSend = false;
+        bool cacheSent = false;
     };
 
     static LuvSceneTracker& get();
@@ -178,6 +186,10 @@ public:
     // or 0 when it is not streamed.
     uint64_t meshNodeId(const MDagPath& path) const;
 
+    // The Maya name of a tracked node, its transform for a shape (empty for
+    // an unknown id).
+    MString nodeName(uint64_t id) const;
+
     // Visible mesh shapes kept in Maya with luvMayaOnly (as of the last update()).
     const MSelectionList& mayaOnlyShapes() const { return mayaOnly_; }
 
@@ -188,7 +200,7 @@ public:
     // update(). A Script Editor warning lists them when the tracker starts
     // and again when a category appears that was not there before.
     const std::vector<notSent::Item>& notSentItems() const { return notSent_; }
-    const MString& notSentSummary() const { return notSentSummary_; }  // "gpuCache 3, NURBS 2"
+    const MString& notSentSummary() const { return notSentSummary_; }  // "NURBS 2, particles 1"
 
 private:
     struct Key {
@@ -247,8 +259,10 @@ private:
     void writeMeshRecords(protocol::RecordWriter& w) const;
     void writeLightRecords(protocol::RecordWriter& w) const;
     void writeEngineActorRecords(protocol::RecordWriter& w) const;
+    void writeGpuCacheRecords(protocol::RecordWriter& w) const;
     void prepareLights();
     void prepareEngineActors();
+    void prepareGpuCaches();
     void recordDraw();
     uint64_t recordThroughMap(const Node& mesh);
     void recordBuildMap(const Node& mesh, const LuvGeometry& geometry, const std::vector<float>& positions);

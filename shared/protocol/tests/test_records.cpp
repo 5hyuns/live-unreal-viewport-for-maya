@@ -769,3 +769,36 @@ TEST_CASE("records: Light with a bad extension list or values fails the check") 
     CHECK_FALSE(check([](LightRecord& l) { l.color[2] = std::numeric_limits<float>::quiet_NaN(); }));
     CHECK_FALSE(check([](LightRecord& l) { l.areaSize[0] = -5.0f; }));
 }
+
+TEST_CASE("records: GpuCache round-trips; no file or a string outside the record fails it") {
+    auto block = makeBlock(4096);
+    RecordWriter w(block.data(), u32(block.size()), 0);
+    auto* r = w.begin<GpuCacheRecord>();
+    REQUIRE(r);
+    r->id = 42;
+    r->filePath = w.appendString("C:/shots/sh010/cache/set.abc");
+    r->geometryPath = w.appendString("|");
+    w.end(r);
+    REQUIRE(w.ok());
+
+    RecordReader rd(block.data(), w.used(), 0, w.recordCount());
+    RecordView rv;
+    REQUIRE(rd.next(rv));
+    const auto* g = rv.as<GpuCacheRecord>();
+    REQUIRE(g);
+    CHECK(g->id == 42);
+    CHECK(validGpuCache(rd, rv));
+    std::string_view file, geometry;
+    REQUIRE(rd.string(g->filePath, file));
+    REQUIRE(rd.string(g->geometryPath, geometry));
+    CHECK(file == "C:/shots/sh010/cache/set.abc");
+    CHECK(geometry == "|");
+
+    auto* bad = const_cast<GpuCacheRecord*>(g);
+    const StringRef kept = bad->filePath;
+    bad->filePath.byteLength = 0;
+    CHECK_FALSE(validGpuCache(rd, rv));
+    bad->filePath = kept;
+    bad->geometryPath.offset = u32(w.used()) + 64;
+    CHECK_FALSE(validGpuCache(rd, rv));
+}

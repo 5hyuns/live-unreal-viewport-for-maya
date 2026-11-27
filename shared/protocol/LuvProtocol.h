@@ -31,9 +31,10 @@ using u64 = std::uint64_t;
 // editor's project. 2.1: render settings carry view options (motion blur,
 // exposure, bloom and other post effects). 2.2: material lists. 2.3: mesh
 // topologies may carry UV1 and colors, and a Texture parameter may name an
-// image file on disk instead of a UE asset.
+// image file on disk instead of a UE asset. 2.4: GPU cache nodes (an
+// Alembic file UE reads itself, at Maya's time).
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 3;
+inline constexpr u16 kVersionMinor = 4;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -186,6 +187,7 @@ enum class RecordType : u16 {
     Light = 0x40,
     CameraProps = 0x41,
     EngineActor = 0x50,
+    GpuCache = 0x51,  // 2.4
     Command = 0x60,
     // UE -> Maya events (response region)
     TopologyRequest = 0x81,
@@ -268,7 +270,7 @@ struct RenderSettingsRecord {
 static_assert(sizeof(RenderSettingsRecord) == 40);
 inline constexpr u32 kRenderSettingsSize10 = 24;  // protocol 1.0 record, without engineWarmupCount
 
-enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4 };
+enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4, GpuCache = 5 };
 
 // 1.4; older senders write 0.
 enum NodeFlags : u32 { kNodeCollision = 1u << 0 };  // Mesh: UE builds collision from it
@@ -424,6 +426,21 @@ struct EngineActorRecord {
     ArrayRef props;  // NamedParam
 };
 static_assert(sizeof(EngineActorRecord) == 32);
+
+// 2.4: the Alembic file of a GpuCache node (absolute path, UTF-8) and the
+// cache's geometry path inside it ("|" or empty = everything). Sent when
+// either changes. UE reads the file itself and shows, at the Time record's
+// seconds, the file's sample at round(seconds * file frame rate), as one mesh
+// in the node's local space (Maya values, like MeshFrame). A file UE cannot
+// read is answered with a NodeError event.
+struct GpuCacheRecord {
+    static constexpr RecordType kType = RecordType::GpuCache;
+    RecordHeader header;
+    u64 id;
+    StringRef filePath;
+    StringRef geometryPath;
+};
+static_assert(sizeof(GpuCacheRecord) == 32);
 
 // ListMaterials (2.2): argument = content folder to search (empty = /Game);
 // UE answers with one MaterialList event.
@@ -898,6 +915,13 @@ inline bool stringInRecord(const RecordReader& rd, const RecordView& rv, StringR
     const u64 begin = ref.offset, end = begin + ref.byteLength;
     std::string_view s;
     return begin >= u64(rv.offset) + sizeof(RecordHeader) && end <= u64(rv.offset) + rv.size && rd.string(ref, s);
+}
+
+// GpuCache (2.4): both strings inside the record, a file path given.
+inline bool validGpuCache(const RecordReader& rd, const RecordView& rv) {
+    const auto* r = rv.as<GpuCacheRecord>();
+    return r && r->filePath.byteLength > 0 && stringInRecord(rd, rv, r->filePath) &&
+           stringInRecord(rd, rv, r->geometryPath);
 }
 
 // Checks a record's NamedParam list (array and strings inside the record,

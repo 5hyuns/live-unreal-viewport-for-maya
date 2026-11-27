@@ -32,7 +32,6 @@ const char* categoryOf(const MObject& node) {
         !node.hasFn(MFn::kPluginTransformNode))
         return nullptr;
     const std::string type = MFnDependencyNode(node).typeName().asChar();
-    if (type == "gpuCache") return "gpuCache";
     if (type == "bifrostGraphShape") return "Bifrost";
     if (type.compare(0, 3, "xgm") == 0 && containsNoCase(type, "description")) return "XGen";
     if (containsNoCase(type, "usd") && containsNoCase(type, "proxyshape")) return "USD";

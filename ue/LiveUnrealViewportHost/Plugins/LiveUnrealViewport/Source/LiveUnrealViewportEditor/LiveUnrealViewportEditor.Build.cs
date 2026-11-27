@@ -28,6 +28,8 @@ public class LiveUnrealViewportEditor : ModuleRules
 			"MeshDescription",
 			"StaticMeshDescription",
 			"AssetRegistry",
+			"AlembicLibrary",
+			"GeometryCache",
 		});
 
 		// Shared GPU textures for Maya (D3D12 only).

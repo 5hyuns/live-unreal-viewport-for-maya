@@ -1,6 +1,6 @@
 // LuvNotSent - visible scene items that UE never receives because they are
-// not polygon meshes: NURBS surfaces, GPU caches, USD stages, Bifrost graph
-// shapes, particle instancers, particles and hair (XGen, Paint Effects hair,
+// not polygon meshes: NURBS surfaces, USD stages, Bifrost graph shapes,
+// particle instancers, particles and hair (XGen, Paint Effects hair,
 // hair systems). Maya draws them over the UE image, unlit by UE, which is
 // easy to mistake for UE's own picture; this list lets the viewport, the
 // Live panel and a warning say so.
@@ -19,7 +19,7 @@
 namespace luv::notSent {
 
 struct Item {
-    const char* category;  // "gpuCache", "USD", "NURBS", ... (static strings)
+    const char* category;  // "NURBS", "USD", "particles", ... (static strings)
     MDagPath path;         // the first visible path to the node
 };
 
@@ -31,7 +31,7 @@ const char* categoryOf(const MObject& node);
 // not-sent node, hidden ones too, so a caller can watch them.
 std::vector<Item> collect(const std::function<void(const MDagPath&)>& candidate = nullptr);
 
-// "gpuCache 3, NURBS 2" in the order categories first appear; empty for none.
+// "NURBS 2, particles 1" in the order categories first appear; empty for none.
 MString summary(const std::vector<Item>& items);
 
 // The categories present, in that order.

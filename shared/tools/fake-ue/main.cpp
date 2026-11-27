@@ -51,6 +51,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -255,6 +256,7 @@ int wmain(int argc, wchar_t** argv) {
         int cameraPulls = 0;
         std::vector<std::string> recordProblems;
         std::vector<tools::LightSpec> lights;
+        std::vector<std::pair<u64, std::string>> missingCaches;  // GPU cache node, file
         RecordView rv;
         while (rd.next(rv)) {
             if (const auto* t = rv.as<TimeRecord>()) mayaFrame = t->frame;
@@ -279,6 +281,19 @@ int wmain(int argc, wchar_t** argv) {
                                    u32(p.kind), p.value[0], p.value[1], p.value[2], p.value[3], int(p.text.size()),
                                    p.text.data());
                     }
+                }
+            }
+            if (const auto* g = rv.as<GpuCacheRecord>()) {
+                std::string_view file, geometry;
+                if (!validGpuCache(rd, rv) || !rd.string(g->filePath, file) || !rd.string(g->geometryPath, geometry)) {
+                    recordProblems.push_back("bad GpuCache for id " + std::to_string(g->id));
+                } else {
+                    if (!quiet)
+                        printf("  gpu cache id %llu  file '%.*s'  geometry '%.*s'\n", (unsigned long long)g->id,
+                               int(file.size()), file.data(), int(geometry.size()), geometry.data());
+                    // As UE: a file it cannot open is answered with a node error.
+                    if (!std::filesystem::exists(std::filesystem::path(std::u8string(file.begin(), file.end()))))
+                        missingCaches.emplace_back(g->id, std::string(file));
                 }
             }
             if (const auto* c = rv.as<CommandRecord>()) {
@@ -337,6 +352,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         const bool anyEvents =
             !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) || !listFolders.empty() ||
+            !missingCaches.empty() ||
                                (cameraPulls > 0 && !ueCamera.empty());
         auto postEvents = [&] {
             if (!anyEvents) return;
@@ -357,6 +373,15 @@ int wmain(int argc, wchar_t** argv) {
                         err->id = slot.slotId;
                         err->code = 1;
                         err->message = w.appendString("material not found: " + slot.path);
+                    }
+                    w.end(err);
+                }
+                for (const auto& [id, file] : missingCaches) {
+                    auto* err = w.begin<NodeErrorEvent>();
+                    if (err) {
+                        err->id = id;
+                        err->code = 2;
+                        err->message = w.appendString("the GPU cache is not shown in UE: no such file: " + file);
                     }
                     w.end(err);
                 }

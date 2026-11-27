@@ -386,12 +386,13 @@ void FLuvSession::Tick(float DeltaTime)
 	}
 	PostMaterialPicks();
 	PostMaterialLists();
-	// Texture files edited on disk while in use: their materials take the
-	// new pixels, shown with Maya's next redraw.
+	// Texture and GPU cache files edited on disk while in use: their
+	// materials and meshes take the new data with Maya's next redraw.
 	if (Replica && FPlatformTime::Seconds() >= NextFileCheckAt)
 	{
 		NextFileCheckAt = FPlatformTime::Seconds() + 1.0;
 		Replica->GetMaterials().ReloadChangedFiles();
+		Replica->ReloadChangedCacheFiles();
 	}
 
 	// Engine warm-up: the first playblast frame waits here while the world

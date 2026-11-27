@@ -1,7 +1,7 @@
 """Items UE does not get, Maya standalone.
 
 `liveUnrealViewport -notSent` lists the visible scene items that are not
-polygon meshes (NURBS, GPU caches, USD stages, Bifrost shapes, instancers,
+polygon meshes or GPU caches (NURBS, USD stages, Bifrost shapes, instancers,
 particles, hair) as category / DAG path pairs. Rig controls and UI are not
 listed, hidden items are not listed, and an instanced node counts once.
 While the tracker runs, the list follows scene changes and a Script Editor
@@ -109,11 +109,10 @@ class NotSent(unittest.TestCase):
         self.assertEqual(got.get("instancer"), 1, got)
         self.assertEqual(got.get("hair"), 1, got)
 
-    def test_gpu_cache(self):
+    def test_gpu_cache_goes_to_unreal(self):
         load_or_skip(self, "gpuCache")
         cmds.createNode("gpuCache", name="setShape")
-        cmds.createNode("gpuCache", name="propShape")
-        self.assertEqual(categories(not_sent()), {"gpuCache": 2})
+        self.assertEqual(not_sent(), [])
 
     def test_usd_stage(self):
         load_or_skip(self, "mayaUsdPlugin")

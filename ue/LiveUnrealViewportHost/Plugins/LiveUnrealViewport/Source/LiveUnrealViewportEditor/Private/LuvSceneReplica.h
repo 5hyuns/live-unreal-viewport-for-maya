@@ -1,11 +1,14 @@
-// LuvSceneReplica - turns Maya's node, transform, mesh, light and engine actor
-// records into components (and spawned actors) under one transient ALiveUnrealViewportRoot actor in the editor
-// world. Game thread only.
+// LuvSceneReplica - turns Maya's node, transform, mesh, light, engine actor
+// and GPU cache records into components (and spawned actors) under one
+// transient ALiveUnrealViewportRoot actor in the editor world. A GPU cache
+// node becomes a streamed mesh whose frames this side reads from the cache's
+// Alembic file at the request's Maya time. Game thread only.
 #pragma once
 
 #include <cstddef>
 
 #include "CoreMinimal.h"
+#include "LuvAbcCache.h"
 #include "LuvCoords.h"
 #include "LuvEngineActors.h"
 #include "LuvLights.h"
@@ -52,6 +55,10 @@ public:
 	// Removes every node, every slot and the root actor.
 	void Clear();
 
+	// Opens again the GPU cache files changed on disk since they were read;
+	// their nodes show the new file from the next request on.
+	void ReloadChangedCacheFiles();
+
 	int32 NumNodes() const { return Nodes.Num(); }
 	USceneComponent* FindComponent(uint64 Id) const;
 	// The Maya name the node was last sent with (empty for an unknown id).
@@ -86,6 +93,22 @@ private:
 		TObjectPtr<AActor> Actor = nullptr;
 		FString ActorPath;
 		bool bActorRequested = false;
+		// GpuCache nodes: the Alembic file and the file frame and axes the
+		// mesh shows (INDEX_NONE = read again).
+		FString CacheFile;
+		int32 CacheFrame = INDEX_NONE;
+		LuvCoords::EMayaUp CacheUp = LuvCoords::EMayaUp::Y;
+	};
+	// An Alembic file used by GPU cache nodes (several nodes often share one),
+	// with the last frame read from it.
+	struct FCacheFile
+	{
+		TUniquePtr<FLuvAbcCache> Cache;
+		FDateTime Stamp;
+		FString Error;
+		int32 ReadFrame = INDEX_NONE;
+		bool bReadOk = false;
+		FLuvAbcFrame Frame;
 	};
 
 	bool EnsureRoot(UWorld* World);
@@ -94,6 +117,10 @@ private:
 	void DestroyNode(FNode& Node);
 	void ApplyLight(uint64 Id, FNode& Node, const FLuvLightValues& Values, LuvCoords::EMayaUp Up, FApplyResult& Out);
 	void ApplyEngineActor(uint64 Id, FNode& Node, const FString& Path, const TArray<FLuvParam>& Props, FApplyResult& Out);
+	void ApplyGpuCache(uint64 Id, FNode& Node, const FString& File, const FString& GeometryPath, FApplyResult& Out);
+	FCacheFile& OpenCacheFile(const FString& File);
+	// Shows each GPU cache's frame for MayaSeconds; true when a mesh got a new topology.
+	bool UpdateGpuCaches(LuvCoords::EMayaUp Up);
 	void AttachToParent(uint64 Id, FNode& Node);
 	void RefreshVisibility();
 	void DestroyNodes();
@@ -105,4 +132,7 @@ private:
 	TMap<uint64, FNode> Nodes;
 	// The material of each Maya shading group.
 	FLuvMaterialSlots Materials;
+	// GPU cache files by path, and Maya's time of the last Time record.
+	TMap<FString, FCacheFile> CacheFiles;
+	double MayaSeconds = 0.0;
 };
