@@ -204,6 +204,14 @@ class MaterialModel(object):
         """Opens UE's material picker for the group; the pick lands in luvUeMaterial."""
         return cmds.liveUnrealViewport(pickMaterial=sg)
 
+    @staticmethod
+    def pick_texture(sg, name, default=None):
+        """Opens UE's asset picker for textures; the pick becomes the value
+        of the group's texture parameter `name`."""
+        _texture_target[:] = [(sg, name, default)]
+        return cmds.liveUnrealViewport(pickAsset="texture",
+                                       pickCallback="import luv_materials; luv_materials._on_texture_picked")
+
     def assign_to_selection(self, path="", selection=None):
         """New lambert + shading group standing for the UE material at path,
         assigned to the selected objects or faces. Returns the group."""
@@ -232,6 +240,19 @@ class MaterialModel(object):
 # ---------------------------------------------------------------------------
 
 _window = None
+# (shading group, parameter name, UE default) the next texture pick goes to.
+_texture_target = []
+
+
+def _on_texture_picked(path):
+    """Called with the texture chosen in UE's asset picker."""
+    if not _texture_target:
+        return
+    sg, name, default = _texture_target.pop()
+    if cmds.objExists(sg):
+        MaterialModel().set_parameter(sg, name, TEXTURE, path, default)
+    if _window is not None and _window.isVisible():
+        _window.refresh()
 
 
 def show():
@@ -614,10 +635,22 @@ def _window_class():
                 pick = QtWidgets.QPushButton("File...")
                 pick.setToolTip("Choose an image file")
                 pick.clicked.connect(browse)
+
+                def pick_in_ue():
+                    try:
+                        self.model.pick_texture(sg, p.name, p.default)
+                        self.status.setText("Pick a texture in UE's window.")
+                    except RuntimeError as e:
+                        self.status.setText(str(e).strip())
+
+                ue = QtWidgets.QPushButton("UE...")
+                ue.setToolTip("Choose a texture asset in UE's asset picker")
+                ue.clicked.connect(pick_in_ue)
                 w = QtWidgets.QWidget()
                 row = QtWidgets.QHBoxLayout(w)
                 row.setContentsMargins(0, 0, 0, 0)
                 row.addWidget(line, 1)
+                row.addWidget(ue)
                 row.addWidget(pick)
                 return w
             w = QtWidgets.QCheckBox()

@@ -8,6 +8,7 @@
 
 #include <maya/MGlobal.h>
 
+#include "LuvAssetPick.h"
 #include "LuvCameraPull.h"
 #include "LuvMaterialAttrs.h"
 #include "LuvSceneTracker.h"
@@ -60,6 +61,9 @@ void readUeEvents(ipc::ClientSession& client) {
             std::string_view path;
             if (rd.string(pick->materialPath, path) && !path.empty())
                 materialAttrs::onMaterialPicked(pick->slotId, std::string(path));
+        } else if (const auto* asset = rv.as<AssetPickedEvent>()) {
+            std::string_view path;
+            if (rd.string(asset->path, path)) assetPick::onPicked(asset->pickId, std::string(path));
         } else if (const auto* info = rv.as<MaterialInfoEvent>()) {
             if (!validMaterialInfo(rd, rv)) return;
             std::string_view path;

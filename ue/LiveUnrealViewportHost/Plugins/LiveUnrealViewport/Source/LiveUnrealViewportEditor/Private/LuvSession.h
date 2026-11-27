@@ -34,7 +34,7 @@ class ServerSession;
 
 class FEvent;
 class FRunnableThread;
-class FLuvMaterialPicker;
+class FLuvAssetPicker;
 class FLuvWorldAdvance;
 
 // Snapshot of the session for the editor tab (game thread only).
@@ -95,8 +95,8 @@ private:
 	// Opens Maya's level (CommandKind::LoadLevel); the outcome goes to Applied's log lists.
 	void LoadLevel(const FString& Path, FLuvSceneReplica::FApplyResult& Applied);
 	void RenderView(FLuvViewRequest& View);
-	// Sends MaterialPicked for every pick made in the material picker.
-	void PostMaterialPicks();
+	// Sends MaterialPicked or AssetPicked for every pick made in the asset picker.
+	void PostPicks();
 	void PostMaterialLists();
 	// Playblast lockstep: waits until Maya's next request is queued; leaves
 	// the playblast state when none comes within FLuvPlayblast::kIdleSeconds.
@@ -113,7 +113,7 @@ private:
 	TUniquePtr<FLuvFrameRenderer> Renderer;
 	TUniquePtr<FLuvSceneReplica> Replica;
 	TUniquePtr<FLuvWorldAdvance> WorldAdvance;
-	TUniquePtr<FLuvMaterialPicker> MaterialPicker;
+	TUniquePtr<FLuvAssetPicker> AssetPicker;
 	TArray<FString> MaterialListFolders;  // Command(ListMaterials) not answered yet
 	FLuvMaterialListWatch MaterialListWatch;
 	TQueue<FIoEvent, EQueueMode::Spsc> IoEvents;

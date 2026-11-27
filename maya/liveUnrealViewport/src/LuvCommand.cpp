@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "LuvAssetPick.h"
 #include "LuvCameraPull.h"
 #include "LuvConnection.h"
 #include "LuvGeometry.h"
@@ -40,6 +41,8 @@ const char* kFullSync[] = {"-fs", "-fullSync"};
 const char* kBake[] = {"-bk", "-bake"};
 const char* kPullCamera[] = {"-pc", "-pullCamera"};
 const char* kLoadLevel[] = {"-ll", "-loadLevel"};
+const char* kPickAsset[] = {"-pa", "-pickAsset"};
+const char* kPickCallback[] = {"-pcb", "-pickCallback"};
 const char* kSettingsNode[] = {"-sn", "-settingsNode"};
 const char* kRenderWarmup[] = {"-rw", "-renderWarmup"};
 const char* kEngineWarmup[] = {"-ew", "-engineWarmup"};
@@ -274,6 +277,8 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kFullSync[0], kFullSync[1]);
     syntax.addFlag(kBake[0], kBake[1], MSyntax::kString);
     syntax.addFlag(kPullCamera[0], kPullCamera[1], MSyntax::kString);
+    syntax.addFlag(kPickAsset[0], kPickAsset[1], MSyntax::kString);
+    syntax.addFlag(kPickCallback[0], kPickCallback[1], MSyntax::kString);
     syntax.addFlag(kLoadLevel[0], kLoadLevel[1], MSyntax::kString);
     syntax.addFlag(kSettingsNode[0], kSettingsNode[1]);
     syntax.addFlag(kRenderWarmup[0], kRenderWarmup[1], MSyntax::kLong);
@@ -590,6 +595,33 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         notSent::setShowInViewport(on);
         if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
         setResult(notSent::showInViewport());
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kPickAsset[0])) {
+        // Opens UE's asset picker for a level, a texture or an Engine Actor
+        // asset; the chosen object path is passed to the -pickCallback
+        // Python callable ("import mod; mod.func" works) once UE answers.
+        // Returns the pick's id.
+        MString kind, python;
+        db.getFlagArgument(kPickAsset[0], 0, kind);
+        if (db.isFlagSet(kPickCallback[0])) db.getFlagArgument(kPickCallback[0], 0, python);
+        if (!assetPick::validKind(kind.asUTF8())) {
+            displayError("-pickAsset takes level, texture or engineActor, not \"" + kind + "\"");
+            return MS::kFailure;
+        }
+        ipc::ClientSession* session = connection.session();
+        if (!session) {
+            displayError("not connected to UE");
+            return MS::kFailure;
+        }
+        // Maya is in front; let the editor bring its picker window forward.
+        if (uint32_t pid = session->serverPid()) AllowSetForegroundWindow(pid);
+        const uint64_t id = assetPick::begin(kind.asUTF8(), python);
+        LuvSceneTracker& tracker = LuvSceneTracker::get();
+        if (!tracker.active()) tracker.start();
+        tracker.queueCommand(protocol::CommandKind::OpenAssetPicker, id, kind.asUTF8());
+        if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
+        setResult(int(id));
         return MS::kSuccess;
     }
     if (db.isFlagSet(kPullCamera[0])) {

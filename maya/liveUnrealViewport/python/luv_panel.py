@@ -196,6 +196,10 @@ class LiveModel(object):
     def load_level(self, path):
         cmds.liveUnrealViewport(loadLevel=path)
 
+    def pick_level(self):
+        """Opens UE's asset picker for levels; the chosen level is opened."""
+        return cmds.liveUnrealViewport(pickAsset="level", pickCallback="import luv_panel; luv_panel._on_level_picked")
+
     # --- Not in Unreal -------------------------------------------------------
     def not_sent(self):
         """Visible items UE does not get, as (category, DAG path) pairs."""
@@ -250,6 +254,13 @@ def show():
     _window.raise_()
     _window.activateWindow()
     return _window
+
+
+def _on_level_picked(path):
+    """Called with the level chosen in UE's asset picker: opens it."""
+    cmds.liveUnrealViewport(loadLevel=path)
+    if _window is not None and _window.isVisible():
+        _window.refresh()
 
 
 def LiveWindow(*args, **kwargs):  # noqa: N802 - built on first use, Qt is not needed by the model
@@ -464,6 +475,11 @@ def _window_class():
             level_row = QtWidgets.QHBoxLayout()
             level_row.addWidget(self.level, 1)
             level_row.addWidget(open_level)
+            pick_level = QtWidgets.QPushButton("Pick in UE")
+            pick_level.setObjectName("luvFlat")
+            pick_level.setToolTip("Choose a level in UE's asset picker; it opens right away")
+            pick_level.clicked.connect(self._pick_level)
+            level_row.addWidget(pick_level)
             scene = Section("Scene", expanded=False)
             scene.form.addRow(self.lights)
             scene.form.addRow("Light intensity", self.scale)
@@ -706,5 +722,12 @@ def _window_class():
 
         def _open_level(self):
             self.model.load_level(self.level.text().strip())
+
+        def _pick_level(self):
+            try:
+                self.model.pick_level()
+            except RuntimeError as e:
+                self._error = str(e).strip()
+                self.status.setText(self._error)
 
     return _LiveWindow

@@ -33,9 +33,10 @@ using u64 = std::uint64_t;
 // topologies may carry UV1 and colors, and a Texture parameter may name an
 // image file on disk instead of a UE asset. 2.4: GPU cache nodes (an
 // Alembic file UE reads itself, at Maya's time). 2.5: camera properties may
-// carry the shutter angle that sets UE's motion blur amount.
+// carry the shutter angle that sets UE's motion blur amount. 2.6: UE's asset
+// picker for levels, textures and Engine Actor assets.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 5;
+inline constexpr u16 kVersionMinor = 6;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -198,6 +199,7 @@ enum class RecordType : u16 {
     Log = 0x85,
     MaterialInfo = 0x86,  // 1.2
     MaterialList = 0x87,  // 2.2
+    AssetPicked = 0x88,   // 2.6
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -448,7 +450,20 @@ static_assert(sizeof(GpuCacheRecord) == 32);
 
 // ListMaterials (2.2): argument = content folder to search (empty = /Game);
 // UE answers with one MaterialList event.
-enum class CommandKind : u32 { BakeToStaticMesh = 0, LoadLevel = 1, PullUeCamera = 2, OpenMaterialPicker = 3, ListMaterials = 4 };
+// OpenAssetPicker (2.6): argument = what to pick (kAssetKindLevel,
+// kAssetKindTexture or kAssetKindEngineActor), targetId = Maya's pick id; UE
+// answers with an AssetPicked event for that id once the user picks.
+enum class CommandKind : u32 {
+    BakeToStaticMesh = 0,
+    LoadLevel = 1,
+    PullUeCamera = 2,
+    OpenMaterialPicker = 3,
+    ListMaterials = 4,
+    OpenAssetPicker = 5,
+};
+inline constexpr std::string_view kAssetKindLevel = "level";              // UWorld
+inline constexpr std::string_view kAssetKindTexture = "texture";          // UTexture
+inline constexpr std::string_view kAssetKindEngineActor = "engineActor";  // mesh, Niagara system, Blueprint
 
 struct CommandRecord {
     static constexpr RecordType kType = RecordType::Command;
@@ -571,6 +586,16 @@ struct MaterialListEvent {
     StringRef paths;   // '\n'-separated, no trailing newline
 };
 static_assert(sizeof(MaterialListEvent) == 24);
+
+// UE's answer to Command(OpenAssetPicker): the asset the user chose, as an
+// object path (/Game/Maps/L_Set.L_Set). Added in 2.6; older readers skip it.
+struct AssetPickedEvent {
+    static constexpr RecordType kType = RecordType::AssetPicked;
+    RecordHeader header;
+    u64 pickId;
+    StringRef path;
+};
+static_assert(sizeof(AssetPickedEvent) == 24);
 
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;

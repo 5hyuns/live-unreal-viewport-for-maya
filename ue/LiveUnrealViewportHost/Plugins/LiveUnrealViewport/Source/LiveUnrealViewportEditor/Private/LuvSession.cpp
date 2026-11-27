@@ -25,7 +25,7 @@
 #include "LuvProperties.h"
 #include "LuvIpcInclude.h"
 #include "LuvLog.h"
-#include "LuvMaterialPicker.h"
+#include "LuvAssetPicker.h"
 #include "LuvMaterialSlots.h"
 #include "LuvMeshComponent.h"
 #include "LuvSceneReplica.h"
@@ -314,7 +314,7 @@ void FLuvSession::Stop()
 	WorldAdvance.Reset();
 	Renderer.Reset();  // flushes the render thread, which uses the server
 	Replica.Reset();
-	MaterialPicker.Reset();
+	AssetPicker.Reset();
 	Server->stop();
 	Server.reset();
 	IoEvents.Empty();
@@ -384,7 +384,7 @@ void FLuvSession::Tick(float DeltaTime)
 	{
 		Renderer->Poll();
 	}
-	PostMaterialPicks();
+	PostPicks();
 	PostMaterialLists();
 	// Texture and GPU cache files edited on disk while in use: their
 	// materials and meshes take the new data with Maya's next redraw.
@@ -500,10 +500,10 @@ void FLuvSession::OnDisconnected()
 	{
 		Replica->Clear();
 	}
-	if (MaterialPicker)
+	if (AssetPicker)
 	{
-		MaterialPicker->Close();
-		MaterialPicker->TakePicks();
+		AssetPicker->Close();
+		AssetPicker->TakePicks();
 	}
 	Status.NodeCount = 0;
 	EndThrottleOverride();
@@ -592,11 +592,25 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 		{
 			if (C->command == uint32(CommandKind::OpenMaterialPicker))
 			{
-				if (!MaterialPicker)
+				if (!AssetPicker)
 				{
-					MaterialPicker = MakeUnique<FLuvMaterialPicker>();
+					AssetPicker = MakeUnique<FLuvAssetPicker>();
 				}
-				MaterialPicker->Open(C->targetId);
+				AssetPicker->Open(C->targetId);
+			}
+			else if (C->command == uint32(CommandKind::OpenAssetPicker))
+			{
+				std::string_view Word;
+				ELuvAssetKind Kind;
+				if (stringInRecord(Reader, Record, C->argument) && Reader.string(C->argument, Word) &&
+					LuvAssetKindFromName(LuvProperties::ToString(Word), Kind))
+				{
+					if (!AssetPicker)
+					{
+						AssetPicker = MakeUnique<FLuvAssetPicker>();
+					}
+					AssetPicker->Open(C->targetId, Kind);
+				}
 			}
 			else if (C->command == uint32(CommandKind::BakeToStaticMesh))
 			{
@@ -832,26 +846,37 @@ void FLuvSession::PostMaterialLists()
 	});
 }
 
-void FLuvSession::PostMaterialPicks()
+void FLuvSession::PostPicks()
 {
-	if (!MaterialPicker)
+	if (!AssetPicker)
 	{
 		return;
 	}
-	TArray<FLuvMaterialPick> Picks = MaterialPicker->TakePicks();
+	TArray<FLuvAssetPick> Picks = AssetPicker->TakePicks();
 	if (Picks.Num() == 0 || !Status.bConnected)
 	{
 		return;
 	}
 	Server->postEvents([&Picks](RecordWriter& W)
 	{
-		for (const FLuvMaterialPick& Pick : Picks)
+		for (const FLuvAssetPick& Pick : Picks)
 		{
-			MaterialPickedEvent* E = W.begin<MaterialPickedEvent>();
+			if (Pick.Kind == ELuvAssetKind::Material)
+			{
+				MaterialPickedEvent* E = W.begin<MaterialPickedEvent>();
+				if (E)
+				{
+					E->slotId = Pick.TargetId;
+					E->materialPath = W.appendString(ToUtf8(Pick.Path));
+				}
+				W.end(E);
+				continue;
+			}
+			AssetPickedEvent* E = W.begin<AssetPickedEvent>();
 			if (E)
 			{
-				E->slotId = Pick.SlotId;
-				E->materialPath = W.appendString(ToUtf8(Pick.Path));
+				E->pickId = Pick.TargetId;
+				E->path = W.appendString(ToUtf8(Pick.Path));
 			}
 			W.end(E);
 		}

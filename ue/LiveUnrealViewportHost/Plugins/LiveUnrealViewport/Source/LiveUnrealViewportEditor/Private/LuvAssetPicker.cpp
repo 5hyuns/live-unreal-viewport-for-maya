@@ -1,4 +1,4 @@
-#include "LuvMaterialPicker.h"
+#include "LuvAssetPicker.h"
 
 #include "AssetRegistry/AssetData.h"
 #include "ContentBrowserModule.h"
@@ -6,6 +6,7 @@
 #include "GenericPlatform/GenericWindow.h"
 #include "IContentBrowserSingleton.h"
 #include "LuvLog.h"
+#include "LuvProtocolInclude.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/CoreMisc.h"
 #include "Modules/ModuleManager.h"
@@ -15,20 +16,70 @@
 #include "Widgets/SWindow.h"
 #include "Widgets/Text/STextBlock.h"
 
-#define LOCTEXT_NAMESPACE "LuvMaterialPicker"
+#define LOCTEXT_NAMESPACE "LuvAssetPicker"
 
-FLuvMaterialPicker::FLuvMaterialPicker(bool bInAllowWindow) : bAllowWindow(bInAllowWindow)
+bool LuvAssetKindFromName(const FString& Name, ELuvAssetKind& OutKind)
+{
+	using namespace luv::protocol;
+	const FTCHARToUTF8 Utf8(*Name);
+	const std::string_view Word(Utf8.Get(), Utf8.Length());
+	if (Word == kAssetKindLevel) OutKind = ELuvAssetKind::Level;
+	else if (Word == kAssetKindTexture) OutKind = ELuvAssetKind::Texture;
+	else if (Word == kAssetKindEngineActor) OutKind = ELuvAssetKind::EngineActor;
+	else return false;
+	return true;
+}
+
+namespace
+{
+// The asset classes the picker lists for a kind (subclasses too).
+TArray<FTopLevelAssetPath> ClassesOf(ELuvAssetKind Kind)
+{
+	switch (Kind)
+	{
+	case ELuvAssetKind::Level:
+		return {FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("World"))};
+	case ELuvAssetKind::Texture:
+		return {FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("Texture"))};
+	case ELuvAssetKind::EngineActor:
+		return {FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("StaticMesh")),
+			FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("SkeletalMesh")),
+			FTopLevelAssetPath(TEXT("/Script/Niagara"), TEXT("NiagaraSystem")),
+			FTopLevelAssetPath(TEXT("/Script/Engine"), TEXT("Blueprint"))};
+	default:
+		return {UMaterialInterface::StaticClass()->GetClassPathName()};
+	}
+}
+
+FText KindLabel(ELuvAssetKind Kind)
+{
+	switch (Kind)
+	{
+	case ELuvAssetKind::Level: return LOCTEXT("Level", "a UE level");
+	case ELuvAssetKind::Texture: return LOCTEXT("Texture", "a UE texture");
+	case ELuvAssetKind::EngineActor: return LOCTEXT("EngineActor", "an Engine Actor asset");
+	default: return LOCTEXT("Material", "a UE material");
+	}
+}
+}  // namespace
+
+FLuvAssetPicker::FLuvAssetPicker(bool bInAllowWindow) : bAllowWindow(bInAllowWindow)
 {
 }
 
-FLuvMaterialPicker::~FLuvMaterialPicker()
+FLuvAssetPicker::~FLuvAssetPicker()
 {
 	Close();
 }
 
-void FLuvMaterialPicker::Open(uint64 InSlotId)
+void FLuvAssetPicker::Open(uint64 InTargetId, ELuvAssetKind InKind)
 {
-	SlotId = InSlotId;
+	TargetId = InTargetId;
+	if (bOpen && InKind != CurrentKind)
+	{
+		Close();  // the window lists one kind of asset
+	}
+	CurrentKind = InKind;
 	if (bOpen)
 	{
 		UpdateTitle();
@@ -46,7 +97,7 @@ void FLuvMaterialPicker::Open(uint64 InSlotId)
 	OpenWindow();
 }
 
-void FLuvMaterialPicker::Close()
+void FLuvAssetPicker::Close()
 {
 	bOpen = false;
 	if (Window.IsValid())
@@ -59,23 +110,24 @@ void FLuvMaterialPicker::Close()
 	GetSelection.Unbind();
 }
 
-void FLuvMaterialPicker::Pick(const FString& ObjectPath)
+void FLuvAssetPicker::Pick(const FString& ObjectPath)
 {
 	if (!bOpen || ObjectPath.IsEmpty())
 	{
 		return;
 	}
-	Picks.Add({SlotId, ObjectPath});
-	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Material picked for slot %llu: %s"), SlotId, *ObjectPath);
+	Picks.Add({CurrentKind, TargetId, ObjectPath});
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Picked for Maya (%s, %llu): %s"), *KindLabel(CurrentKind).ToString(), TargetId,
+		*ObjectPath);
 	Close();
 }
 
-TArray<FLuvMaterialPick> FLuvMaterialPicker::TakePicks()
+TArray<FLuvAssetPick> FLuvAssetPicker::TakePicks()
 {
 	return MoveTemp(Picks);
 }
 
-void FLuvMaterialPicker::OnAssetChosen(const FAssetData& Asset)
+void FLuvAssetPicker::OnAssetChosen(const FAssetData& Asset)
 {
 	if (Asset.IsValid())
 	{
@@ -83,7 +135,7 @@ void FLuvMaterialPicker::OnAssetChosen(const FAssetData& Asset)
 	}
 }
 
-void FLuvMaterialPicker::OnWindowClosed(const TSharedRef<SWindow>&)
+void FLuvAssetPicker::OnWindowClosed(const TSharedRef<SWindow>&)
 {
 	// Closed by the user: no pick.
 	Window.Reset();
@@ -91,16 +143,15 @@ void FLuvMaterialPicker::OnWindowClosed(const TSharedRef<SWindow>&)
 	bOpen = false;
 }
 
-void FLuvMaterialPicker::UpdateTitle()
+void FLuvAssetPicker::UpdateTitle()
 {
 	if (Window.IsValid())
 	{
-		Window->SetTitle(FText::Format(LOCTEXT("Title", "Pick a UE material for Maya (slot {0})"),
-			FText::AsNumber(SlotId, &FNumberFormattingOptions::DefaultNoGrouping())));
+		Window->SetTitle(FText::Format(LOCTEXT("Title", "Pick {0} for Maya"), KindLabel(CurrentKind)));
 	}
 }
 
-void FLuvMaterialPicker::OpenWindow()
+void FLuvAssetPicker::OpenWindow()
 {
 	if (!bAllowWindow || !FSlateApplication::IsInitialized() || IsRunningCommandlet())
 	{
@@ -108,18 +159,18 @@ void FLuvMaterialPicker::OpenWindow()
 	}
 
 	FAssetPickerConfig Config;
-	Config.Filter.ClassPaths.Add(UMaterialInterface::StaticClass()->GetClassPathName());
+	Config.Filter.ClassPaths = ClassesOf(CurrentKind);
 	Config.Filter.bRecursiveClasses = true;
 	Config.SelectionMode = ESelectionMode::Single;
 	Config.InitialAssetViewType = EAssetViewType::Tile;
 	Config.bFocusSearchBoxWhenOpened = true;
 	Config.bAllowNullSelection = false;
 	Config.bAllowDragging = false;
-	// Engine and plugin materials too (BasicShapeMaterial and the like).
+	// Engine and plugin assets too (BasicShapeMaterial and the like).
 	Config.bForceShowEngineContent = true;
 	Config.bForceShowPluginContent = true;
-	Config.SaveSettingsName = TEXT("LuvMaterialPicker");
-	Config.OnAssetDoubleClicked = FOnAssetDoubleClicked::CreateRaw(this, &FLuvMaterialPicker::OnAssetChosen);
+	Config.SaveSettingsName = TEXT("LuvAssetPicker");
+	Config.OnAssetDoubleClicked = FOnAssetDoubleClicked::CreateRaw(this, &FLuvAssetPicker::OnAssetChosen);
 	Config.OnAssetEnterPressed = FOnAssetEnterPressed::CreateLambda([this](const TArray<FAssetData>& Selected)
 	{
 		if (Selected.Num() > 0)
@@ -192,7 +243,7 @@ void FLuvMaterialPicker::OpenWindow()
 			]
 		];
 	UpdateTitle();
-	Window->SetOnWindowClosed(FOnWindowClosed::CreateRaw(this, &FLuvMaterialPicker::OnWindowClosed));
+	Window->SetOnWindowClosed(FOnWindowClosed::CreateRaw(this, &FLuvAssetPicker::OnWindowClosed));
 	FSlateApplication::Get().AddWindow(Window.ToSharedRef());
 	Window->BringToFront(true);
 	if (TSharedPtr<FGenericWindow> Native = Window->GetNativeWindow())

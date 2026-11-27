@@ -110,6 +110,31 @@ def create_engine_actor():
     return node
 
 
+# Engine Actors the next pick from UE's asset picker goes to.
+_engine_actor_targets = []
+
+
+def pick_engine_actor_asset(nodes=None):
+    """Opens UE's asset picker (static and skeletal meshes, Niagara systems, Blueprints);
+    the chosen asset becomes the assetPath of the Engine Actors (the selected
+    ones by default). Returns the pick id, or None without Engine Actors."""
+    if nodes is None:
+        nodes = cmds.ls(selection=True, dag=True, type="luvEngineActor") or []
+    if not nodes:
+        cmds.warning("Live Unreal Viewport: select one or more Engine Actors first")
+        return None
+    _engine_actor_targets[:] = nodes
+    return cmds.liveUnrealViewport(pickAsset="engineActor",
+                                   pickCallback="import luv_menu; luv_menu._on_engine_actor_picked")
+
+
+def _on_engine_actor_picked(path):
+    for node in _engine_actor_targets:
+        if cmds.objExists(node):
+            cmds.setAttr(node + ".assetPath", path, type="string")
+    del _engine_actor_targets[:]
+
+
 def bake_selection():
     ids = []
     for shape in _selected_mesh_shapes():
@@ -186,6 +211,7 @@ ITEMS = [
     None,
     ("Material Window", material_window),
     ("Create Engine Actor", create_engine_actor),
+    ("Pick Engine Actor Asset in UE...", pick_engine_actor_asset),
     ("Pull UE Camera to This Panel's Camera", pull_camera),
     ("Bake Selection to Static Mesh", bake_selection),
     None,

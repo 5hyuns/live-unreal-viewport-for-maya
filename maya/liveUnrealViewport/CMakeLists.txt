@@ -10,6 +10,7 @@ add_library(liveUnrealViewport SHARED
   src/plugin.cpp
   src/LuvCommand.cpp
   src/LuvCameraPull.cpp
+  src/LuvAssetPick.cpp
   src/LuvConnection.cpp
   src/LuvRenderOverride.cpp
   src/LuvViewWriter.cpp

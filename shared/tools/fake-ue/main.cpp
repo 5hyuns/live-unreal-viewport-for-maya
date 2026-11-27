@@ -22,6 +22,7 @@
 //                   after the Nth request, forget every mesh topology once, so
 //                   the next MeshFrame of each mesh asks for it again (tests)
 //   --picked-path P answer Command(OpenMaterialPicker) with MaterialPicked(slot, P)
+//                   and Command(OpenAssetPicker) with AssetPicked(id, P + "#" + kind)
 //   --material-list L
 //                   answer Command(ListMaterials) with MaterialList: L is a
 //                   comma-separated list of object paths (default: the four
@@ -252,6 +253,7 @@ int wmain(int argc, wchar_t** argv) {
         double mayaFrame = 0.0;
         std::vector<SlotEcho> slots;
         std::vector<u64> picks;
+        std::vector<std::pair<u64, std::string>> assetPicks;  // (pick id, kind)
         std::vector<std::string> listFolders;  // one MaterialList answer each
         int cameraPulls = 0;
         std::vector<std::string> recordProblems;
@@ -298,6 +300,11 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (const auto* c = rv.as<CommandRecord>()) {
                 if (c->command == u32(CommandKind::OpenMaterialPicker)) picks.push_back(c->targetId);
+                if (c->command == u32(CommandKind::OpenAssetPicker)) {
+                    std::string_view kind;
+                    if (stringInRecord(rd, rv, c->argument) && rd.string(c->argument, kind))
+                        assetPicks.emplace_back(c->targetId, std::string(kind));
+                }
                 if (c->command == u32(CommandKind::PullUeCamera)) ++cameraPulls;
                 if (c->command == u32(CommandKind::ListMaterials)) {
                     std::string_view folder;
@@ -351,7 +358,8 @@ int wmain(int argc, wchar_t** argv) {
             if (!quiet) printf("  material list changed\n");
         }
         const bool anyEvents =
-            !wanted.empty() || !problems.empty() || !slots.empty() || (!picks.empty() && !pickedPath.empty()) || !listFolders.empty() ||
+            !wanted.empty() || !problems.empty() || !slots.empty() ||
+            ((!picks.empty() || !assetPicks.empty()) && !pickedPath.empty()) || !listFolders.empty() ||
             !missingCaches.empty() ||
                                (cameraPulls > 0 && !ueCamera.empty());
         auto postEvents = [&] {
@@ -403,6 +411,15 @@ int wmain(int argc, wchar_t** argv) {
                         if (e) {
                             e->slotId = slot;
                             e->materialPath = w.appendString(pickedPath);
+                        }
+                        w.end(e);
+                    }
+                if (!pickedPath.empty())
+                    for (const auto& [id, kind] : assetPicks) {
+                        auto* e = w.begin<AssetPickedEvent>();
+                        if (e) {
+                            e->pickId = id;
+                            e->path = w.appendString(pickedPath + "#" + kind);
                         }
                         w.end(e);
                     }
