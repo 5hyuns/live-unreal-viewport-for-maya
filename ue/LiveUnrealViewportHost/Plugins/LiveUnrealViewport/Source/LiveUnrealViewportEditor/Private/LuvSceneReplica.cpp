@@ -181,6 +181,10 @@ void FLuvSceneReplica::ApplyLight(uint64 Id, FNode& Node, const FLuvLightValues&
 	}
 	TArray<FString> Unknown;
 	LuvLights::Apply(Node.Light, Values, Unknown);
+	if (Node.Flags & kNodeLightingChannels)
+	{
+		ApplyFlags(Node);  // over a luvUeLightingChannels extension
+	}
 	for (const FString& Name : Unknown)
 	{
 		bool bAlready = false;
@@ -515,9 +519,10 @@ void FLuvSceneReplica::Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Fl
 			Existing->ParentId = ParentId;
 			AttachToParent(Id, *Existing);
 		}
-		if (ULuvMeshComponent* Mesh = Cast<ULuvMeshComponent>(Existing->Component))
+		if (Existing->Flags != Flags)
 		{
-			Mesh->SetMayaCollision((Flags & kNodeCollision) != 0);
+			Existing->Flags = Flags;
+			ApplyFlags(*Existing);
 		}
 		return;
 	}
@@ -535,10 +540,35 @@ void FLuvSceneReplica::Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Fl
 	Node.Kind = Kind;
 	Node.MayaName = Name;
 	Node.Component = Component;
+	Node.Flags = Flags;
 	AttachToParent(Id, Node);
-	if (ULuvMeshComponent* Mesh = Cast<ULuvMeshComponent>(Component))
+	ApplyFlags(Node);
+}
+
+void FLuvSceneReplica::ApplyFlags(FNode& Node)
+{
+	// Without channel bits: UE's default, channel 0 only.
+	const uint32 F = Node.Flags;
+	const bool bSet = (F & kNodeLightingChannels) != 0;
+	const bool C0 = bSet ? (F & kNodeLightingChannel0) != 0 : true;
+	const bool C1 = bSet && (F & kNodeLightingChannel1) != 0;
+	const bool C2 = bSet && (F & kNodeLightingChannel2) != 0;
+	if (ULuvMeshComponent* Mesh = Cast<ULuvMeshComponent>(Node.Component))
 	{
-		Mesh->SetMayaCollision((Flags & kNodeCollision) != 0);
+		Mesh->SetMayaCollision((F & kNodeCollision) != 0);
+		const FLightingChannels& Now = Mesh->LightingChannels;
+		if (Now.bChannel0 != C0 || Now.bChannel1 != C1 || Now.bChannel2 != C2)
+		{
+			Mesh->SetLightingChannels(C0, C1, C2);
+		}
+	}
+	if (Node.Light)
+	{
+		const FLightingChannels& Now = Node.Light->LightingChannels;
+		if (Now.bChannel0 != C0 || Now.bChannel1 != C1 || Now.bChannel2 != C2)
+		{
+			Node.Light->SetLightingChannels(C0, C1, C2);
+		}
 	}
 }
 

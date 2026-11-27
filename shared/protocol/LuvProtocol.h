@@ -34,9 +34,10 @@ using u64 = std::uint64_t;
 // image file on disk instead of a UE asset. 2.4: GPU cache nodes (an
 // Alembic file UE reads itself, at Maya's time). 2.5: camera properties may
 // carry the shutter angle that sets UE's motion blur amount. 2.6: UE's asset
-// picker for levels, textures and Engine Actor assets.
+// picker for levels, textures and Engine Actor assets. 2.7: node flags carry
+// lighting channels.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 6;
+inline constexpr u16 kVersionMinor = 7;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -276,7 +277,16 @@ inline constexpr u32 kRenderSettingsSize10 = 24;  // protocol 1.0 record, withou
 enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4, GpuCache = 5 };
 
 // 1.4; older senders write 0.
-enum NodeFlags : u32 { kNodeCollision = 1u << 0 };  // Mesh: UE builds collision from it
+enum NodeFlags : u32 {
+    kNodeCollision = 1u << 0,  // Mesh: UE builds collision from it
+    // 2.7, meshes, GPU caches and lights: the kNodeLightingChannel bits name
+    // the UE lighting channels the node is in. Without kNodeLightingChannels
+    // UE's default applies (channel 0 only).
+    kNodeLightingChannels = 1u << 1,
+    kNodeLightingChannel0 = 1u << 2,
+    kNodeLightingChannel1 = 1u << 3,
+    kNodeLightingChannel2 = 1u << 4,
+};
 
 struct NodeUpsertRecord {
     static constexpr RecordType kType = RecordType::NodeUpsert;

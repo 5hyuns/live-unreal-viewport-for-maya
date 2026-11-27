@@ -104,6 +104,72 @@ def set_mesh_flag(attr, value, shapes=None):
     return shapes
 
 
+LIGHTING_CHANNELS_ATTR = "luvLightingChannels"
+
+
+def _channel_shapes():
+    """The selected meshes, GPU caches and lights."""
+    types = ["mesh", "light"]
+    if "gpuCache" in (cmds.allNodeTypes() or []):  # its plug-in may not be loaded
+        types.append("gpuCache")
+    return cmds.ls(selection=True, dagObjects=True, noIntermediate=True, type=types) or []
+
+
+def set_lighting_channels(channels, shapes=None):
+    """Puts meshes, GPU caches and lights (the selected ones by default) in
+    these UE lighting channels (e.g. (0, 1)); None goes back to UE's default
+    (channel 0 only). Returns the shapes changed."""
+    if shapes is None:
+        shapes = _channel_shapes()
+        if not shapes:
+            cmds.warning("Live Unreal Viewport: select meshes, GPU caches or lights")
+    for shape in shapes:
+        exists = cmds.attributeQuery(LIGHTING_CHANNELS_ATTR, node=shape, exists=True)
+        if channels is None:
+            if exists:
+                cmds.deleteAttr(shape, attribute=LIGHTING_CHANNELS_ATTR)
+            continue
+        if not exists:
+            cmds.addAttr(shape, longName=LIGHTING_CHANNELS_ATTR, attributeType="long", minValue=0, maxValue=7)
+        cmds.setAttr(shape + "." + LIGHTING_CHANNELS_ATTR, sum(1 << c for c in set(channels) if 0 <= c <= 2))
+    return shapes
+
+
+def lighting_channels_dialog():
+    """Asks which UE lighting channels the selection is in."""
+    shapes = _channel_shapes()
+    if not shapes:
+        cmds.warning("Live Unreal Viewport: select meshes, GPU caches or lights")
+        return None
+    first = shapes[0]
+    mask = cmds.getAttr(first + "." + LIGHTING_CHANNELS_ATTR) \
+        if cmds.attributeQuery(LIGHTING_CHANNELS_ATTR, node=first, exists=True) else 1
+    boxes = []
+
+    def build():
+        form = cmds.setParent(query=True)
+        cmds.formLayout(form, edit=True, width=260)
+        col = cmds.columnLayout(adjustableColumn=True, rowSpacing=6)
+        cmds.text(label="UE lighting channels of %d selected item(s):" % len(shapes), align="left")
+        for c in range(3):
+            boxes.append(cmds.checkBox(label="Channel %d" % c, value=bool(mask & (1 << c))))
+        row = cmds.rowLayout(numberOfColumns=3)
+        cmds.button(label="Apply", command=lambda *_: cmds.layoutDialog(dismiss="apply " + " ".join(
+            str(c) for c, b in enumerate(boxes) if cmds.checkBox(b, query=True, value=True))))
+        cmds.button(label="UE Default", command=lambda *_: cmds.layoutDialog(dismiss="default"))
+        cmds.button(label="Cancel", command=lambda *_: cmds.layoutDialog(dismiss="cancel"))
+        cmds.setParent(col)
+        cmds.formLayout(form, edit=True, attachForm=[(col, s, 8) for s in ("top", "left", "right", "bottom")])
+        return row
+
+    answer = cmds.layoutDialog(title="Lighting Channels", uiScript=build) or ""
+    if answer.startswith("apply"):
+        return set_lighting_channels([int(c) for c in answer.split()[1:]], shapes)
+    if answer == "default":
+        return set_lighting_channels(None, shapes)
+    return None
+
+
 def create_engine_actor():
     node = cmds.createNode("luvEngineActor")
     cmds.select(node)
@@ -259,6 +325,7 @@ ITEMS = [
     ("Collision Off for Selection", lambda: set_mesh_flag("luvCollision", False)),
     ("Maya Only On for Selection", lambda: set_mesh_flag("luvMayaOnly", True)),
     ("Maya Only Off for Selection", lambda: set_mesh_flag("luvMayaOnly", False)),
+    ("Lighting Channels for Selection...", lighting_channels_dialog),
     None,
     ("Help", show_help),
 ]

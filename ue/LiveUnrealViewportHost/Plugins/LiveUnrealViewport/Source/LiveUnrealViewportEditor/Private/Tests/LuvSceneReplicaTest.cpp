@@ -35,7 +35,7 @@ struct FRequestBuilder
 	std::vector<std::byte> Block = std::vector<std::byte>(1 << 16);
 	RecordWriter Writer = beginRequest(Block.data(), uint32(Block.size()));
 
-	FRequestBuilder& Node(uint64 Id, uint64 Parent, NodeKind Kind, const char* Name)
+	FRequestBuilder& Node(uint64 Id, uint64 Parent, NodeKind Kind, const char* Name, uint32 Flags = 0)
 	{
 		NodeUpsertRecord* R = Writer.begin<NodeUpsertRecord>();
 		if (R)
@@ -43,6 +43,7 @@ struct FRequestBuilder
 			R->id = Id;
 			R->parentId = Parent;
 			R->kind = uint32(Kind);
+			R->flags = Flags;
 			R->name = Writer.appendString(Name);
 		}
 		Writer.end(R);
@@ -341,6 +342,35 @@ bool FLuvReplicaMeshTest::RunTest(const FString& Parameters)
 	FLuvSceneReplica::FApplyResult Twice;
 	FRequestBuilder().QuadFrame(2, 0xC).QuadFrame(2, 0xC).ApplyTo(Replica, Twice);
 	TestEqual(TEXT("deduplicated"), Twice.TopologyWanted.Num(), 1);
+	Replica.Clear();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvReplicaChannelsTest, "LiveUnrealViewport.Replica.LightingChannels", LUV_TEST_FLAGS)
+bool FLuvReplicaChannelsTest::RunTest(const FString& Parameters)
+{
+	auto Channels = [](const ULuvMeshComponent* M)
+	{
+		return FIntVector(M->LightingChannels.bChannel0, M->LightingChannels.bChannel1, M->LightingChannels.bChannel2);
+	};
+	FLuvSceneReplica Replica;
+	FLuvSceneReplica::FApplyResult Out;
+	FRequestBuilder().Node(1, 0, NodeKind::Transform, "q").Node(2, 1, NodeKind::Mesh, "qShape")
+		.ApplyTo(Replica, Out, kRequestFullSync);
+	ULuvMeshComponent* Mesh = Cast<ULuvMeshComponent>(Replica.FindComponent(2));
+	if (!TestNotNull(TEXT("mesh component"), Mesh))
+	{
+		Replica.Clear();
+		return false;
+	}
+	TestEqual(TEXT("default channel 0"), Channels(Mesh), FIntVector(1, 0, 0));
+
+	FRequestBuilder().Node(2, 1, NodeKind::Mesh, "qShape", kNodeLightingChannels | kNodeLightingChannel1).ApplyTo(Replica, Out);
+	TestEqual(TEXT("channel 1 only"), Channels(Mesh), FIntVector(0, 1, 0));
+	FRequestBuilder().Node(2, 1, NodeKind::Mesh, "qShape", kNodeLightingChannels).ApplyTo(Replica, Out);
+	TestEqual(TEXT("no channel"), Channels(Mesh), FIntVector(0, 0, 0));
+	FRequestBuilder().Node(2, 1, NodeKind::Mesh, "qShape", kNodeCollision).ApplyTo(Replica, Out);
+	TestEqual(TEXT("attribute gone: default"), Channels(Mesh), FIntVector(1, 0, 0));
 	Replica.Clear();
 	return true;
 }

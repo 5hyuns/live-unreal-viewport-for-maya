@@ -82,7 +82,7 @@ public:
         bool geometryDirty = true;   // meshes only
         bool timeDependent = false;  // meshes: geometry; transforms: world matrix
         bool seen = false;           // scratch flag while rebuilding
-        bool collision = false;      // meshes: luvCollision (NodeUpsert flag)
+        uint32_t flags = 0;          // NodeUpsert flags: luvCollision, luvLightingChannels
         // Meshes: what UE holds (set by commit()).
         bool topologySent = false;
         bool topologyRequested = false;  // UE asked for MeshTopology
@@ -253,6 +253,12 @@ private:
     void registerGlobalCallbacks();
     void rebuild();
     Node* ensureNode(const MDagPath& path, protocol::NodeKind kind, uint64_t parentId);
+    // New NodeUpsert flags: the node goes out again when they changed.
+    static void setFlags(Node& node, uint32_t flags) {
+        if (node.flags == flags) return;
+        node.flags = flags;
+        node.upsert = true;
+    }
     void watchNode(const MObject& node, bool isShape, std::unordered_set<unsigned>& watched);
     void computeTimeDependence();
     bool effectiveTransformDirty(const Node& node) const;

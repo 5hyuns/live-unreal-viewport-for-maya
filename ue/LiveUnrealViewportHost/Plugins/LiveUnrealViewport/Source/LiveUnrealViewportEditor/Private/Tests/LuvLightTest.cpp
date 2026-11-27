@@ -44,8 +44,9 @@ struct FBuilder
 	std::vector<std::byte> Block = std::vector<std::byte>(1 << 16);
 	RecordWriter Writer = beginRequest(Block.data(), uint32(Block.size()));
 
-	// A transform at a Maya translation with a light shape under it (ids Id, Id + 1).
-	FBuilder& LightNode(uint64 Id, const char* Name, const FVector& MayaTranslation)
+	// A transform at a Maya translation with a light shape under it (ids Id,
+	// Id + 1), the shape with these NodeUpsert flags.
+	FBuilder& LightNode(uint64 Id, const char* Name, const FVector& MayaTranslation, uint32 ShapeFlags = 0)
 	{
 		for (int32 K = 0; K < 2; ++K)
 		{
@@ -55,6 +56,7 @@ struct FBuilder
 				R->id = Id + K;
 				R->parentId = K ? Id : 0;
 				R->kind = uint32(K ? NodeKind::Light : NodeKind::Transform);
+				R->flags = K ? ShapeFlags : 0u;
 				R->name = Writer.appendString(K ? std::string(Name) + "Shape" : std::string(Name));
 			}
 			Writer.end(R);
@@ -259,6 +261,42 @@ bool FLuvLightExtensionTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("temperature back to default"), Fresh->bUseTemperature != 0);
 		TestEqual(TEXT("converted intensity again"), Fresh->Intensity, 100.0f);
 	}
+	Replica.Clear();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvLightChannelsTest, "LiveUnrealViewport.Light.LightingChannels", LUV_TEST_FLAGS)
+bool FLuvLightChannelsTest::RunTest(const FString& Parameters)
+{
+	using namespace LuvLightTestHelpers;
+	if (!TestNotNull(TEXT("editor world"), World()))
+	{
+		return false;
+	}
+	auto Channels = [](const ULightComponent* L)
+	{
+		return FIntVector(L->LightingChannels.bChannel0, L->LightingChannels.bChannel1, L->LightingChannels.bChannel2);
+	};
+	FLuvSceneReplica Replica;
+	FLuvSceneReplica::FApplyResult Out;
+	const uint32 OneAndTwo = kNodeLightingChannels | kNodeLightingChannel1 | kNodeLightingChannel2;
+	FBuilder().LightNode(1, "l", FVector::ZeroVector, OneAndTwo).Light(Spec(2, LightType::Point))
+		.ApplyTo(Replica, Out, kRequestFullSync);
+	ULightComponent* Light = Replica.FindLight(2);
+	if (!TestNotNull(TEXT("light"), Light))
+	{
+		Replica.Clear();
+		return false;
+	}
+	TestEqual(TEXT("channels 1 and 2"), Channels(Light), FIntVector(0, 1, 1));
+
+	// A new component (another light type) keeps them.
+	FBuilder().Light(Spec(2, LightType::Spot)).ApplyTo(Replica, Out);
+	TestEqual(TEXT("spot: channels 1 and 2"), Channels(Replica.FindLight(2)), FIntVector(0, 1, 1));
+
+	// Without the attribute again: UE's default.
+	FBuilder().LightNode(1, "l", FVector::ZeroVector, 0).ApplyTo(Replica, Out);
+	TestEqual(TEXT("default channel 0"), Channels(Replica.FindLight(2)), FIntVector(1, 0, 0));
 	Replica.Clear();
 	return true;
 }

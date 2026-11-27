@@ -100,6 +100,7 @@ Maya lights are sent to UE (directional, point, spot and area lights) with color
 
 - `luvSendToUe` (bool on the light, default on): turn off to keep a light Maya-only.
 - `luvUe<Property>` attributes on a light shape set the UE light property of that name (for example `luvUeAttenuationRadius`, `luvUeSourceRadius`); `luvUeIntensity` replaces the converted intensity.
+- **Lighting channels:** *Live Unreal > Lighting Channels for Selection...* puts the selected meshes, GPU caches and lights in UE lighting channels 0, 1 and 2 (`luvLightingChannels` on the shape: 1 = channel 0, 2 = channel 1, 4 = channel 2). A light lights only meshes that share one of its channels, so a light in channel 1 can light a character in channel 1 and nothing else. *UE Default* removes the attribute (channel 0 only); a level's own lights stay in their channels.
 - `lightIntensityScale` on the settings node (or `liveUnrealViewport -lightIntensityScale X`) scales all sent intensities; `sendLights` turns light sending off for the scene.
 
 ## 8. Engine Actors, collision and bake

@@ -79,6 +79,7 @@ private:
 	{
 		uint64 ParentId = 0;
 		uint32 Kind = 0;
+		uint32 Flags = 0;  // NodeUpsert flags
 		bool bVisible = true;
 		FString MayaName;
 		TObjectPtr<USceneComponent> Component = nullptr;
@@ -113,6 +114,8 @@ private:
 
 	bool EnsureRoot(UWorld* World);
 	void Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Flags, const FString& Name);
+	// The node's flags on its components: collision, lighting channels.
+	void ApplyFlags(FNode& Node);
 	void Remove(uint64 Id);
 	void DestroyNode(FNode& Node);
 	void ApplyLight(uint64 Id, FNode& Node, const FLuvLightValues& Values, LuvCoords::EMayaUp Up, FApplyResult& Out);

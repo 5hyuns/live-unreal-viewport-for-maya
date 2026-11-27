@@ -41,6 +41,8 @@ namespace {
 
 constexpr const char* kMayaOnlyAttr = "luvMayaOnly";
 constexpr const char* kCollisionAttr = "luvCollision";
+// Bit mask of UE lighting channels (1 = channel 0, 2 = channel 1, 4 = channel 2).
+constexpr const char* kLightingChannelsAttr = "luvLightingChannels";
 constexpr const char* kGpuCacheType = "gpuCache";
 
 // The file a gpuCache node reads, resolved as Maya resolves it (project
@@ -128,6 +130,19 @@ bool wantsCollision(const MFnDagNode& fn) {
     MStatus status;
     MPlug plug = fn.findPlug(kCollisionAttr, true, &status);
     return status && plug.asBool();
+}
+
+// NodeUpsert lighting channel flags from luvLightingChannels (0 without it).
+uint32_t lightingChannelFlags(const MFnDagNode& fn) {
+    MStatus status;
+    MPlug plug = fn.findPlug(kLightingChannelsAttr, true, &status);
+    if (!status) return 0;
+    const int mask = plug.asInt();
+    uint32_t flags = kNodeLightingChannels;
+    if (mask & 1) flags |= kNodeLightingChannel0;
+    if (mask & 2) flags |= kNodeLightingChannel1;
+    if (mask & 4) flags |= kNodeLightingChannel2;
+    return flags;
 }
 
 bool plugIsDriven(const MPlug& plug) {
@@ -409,7 +424,8 @@ bool LuvSceneTracker::isStructuralPlug(const MPlug& plug) {
         if (!a.isNull() && a == attr) return true;
     if (!plug.isDynamic()) return false;
     const MString name = MFnAttribute(attr).name();
-    return name == kMayaOnlyAttr || name == kCollisionAttr || name == lights::kSendToUeAttr;
+    return name == kMayaOnlyAttr || name == kCollisionAttr || name == kLightingChannelsAttr ||
+           name == lights::kSendToUeAttr;
 }
 
 void LuvSceneTracker::onDirtyPlug(MObject&, MPlug& plug, void* clientData) {
@@ -510,11 +526,7 @@ void LuvSceneTracker::rebuild() {
             for (auto a = ancestors.rbegin(); a != ancestors.rend(); ++a)
                 parentId = ensureNode(*a, NodeKind::Transform, parentId)->id;
             Node* mesh = ensureNode(path, NodeKind::Mesh, parentId);
-            const bool collision = wantsCollision(fn);
-            if (mesh->collision != collision) {
-                mesh->collision = collision;
-                mesh->upsert = true;
-            }
+            setFlags(*mesh, (wantsCollision(fn) ? uint32_t(kNodeCollision) : 0u) | lightingChannelFlags(fn));
         }
     }
 
@@ -536,7 +548,7 @@ void LuvSceneTracker::rebuild() {
             uint64_t parentId = 0;
             for (auto a = ancestors.rbegin(); a != ancestors.rend(); ++a)
                 parentId = ensureNode(*a, NodeKind::Transform, parentId)->id;
-            ensureNode(path, NodeKind::Light, parentId);
+            setFlags(*ensureNode(path, NodeKind::Light, parentId), lightingChannelFlags(MFnDagNode(path)));
         }
     }
 
@@ -574,7 +586,7 @@ void LuvSceneTracker::rebuild() {
             uint64_t parentId = 0;
             for (auto a = ancestors.rbegin(); a != ancestors.rend(); ++a)
                 parentId = ensureNode(*a, NodeKind::Transform, parentId)->id;
-            ensureNode(path, NodeKind::GpuCache, parentId);
+            setFlags(*ensureNode(path, NodeKind::GpuCache, parentId), lightingChannelFlags(MFnDagNode(path)));
         }
     }
 
@@ -694,7 +706,7 @@ void LuvSceneTracker::writeNodeRecords(RecordWriter& w) const {
             r->id = n->id;
             r->parentId = n->parentId;
             r->kind = uint32_t(n->kind);
-            r->flags = n->collision ? u32(kNodeCollision) : 0u;
+            r->flags = n->flags;
             r->name = nameRef;
             fn.uuid().get(r->mayaUuid);
         }
