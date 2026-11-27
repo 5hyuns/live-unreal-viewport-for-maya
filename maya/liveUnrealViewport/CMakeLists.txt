@@ -15,6 +15,7 @@ add_library(liveUnrealViewport SHARED
   src/LuvViewWriter.cpp
   src/LuvGeometry.cpp
   src/LuvSceneTracker.cpp
+  src/LuvNotSent.cpp
   src/LuvMaterialAttrs.cpp
   src/LuvLights.cpp
   src/LuvEngineActorNode.cpp

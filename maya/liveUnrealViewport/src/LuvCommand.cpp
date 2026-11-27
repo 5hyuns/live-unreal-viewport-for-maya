@@ -51,6 +51,8 @@ const char* kMaterialInfo[] = {"-mi", "-materialInfo"};
 const char* kMaterialCallback[] = {"-mcb", "-materialCallback"};
 const char* kListUeMaterials[] = {"-lum", "-listUeMaterials"};
 const char* kUeMaterials[] = {"-uem", "-ueMaterials"};
+const char* kNotSent[] = {"-ns", "-notSent"};
+const char* kShowNotSent[] = {"-sns", "-showNotSent"};
 const char* kDebugExtract[] = {"-dex", "-debugExtract"};
 const char* kFile[] = {"-f", "-file"};
 const char* kDebugTrack[] = {"-dtr", "-debugTrack"};
@@ -283,6 +285,8 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kMaterialCallback[0], kMaterialCallback[1], MSyntax::kString);
     syntax.addFlag(kListUeMaterials[0], kListUeMaterials[1], MSyntax::kString);
     syntax.addFlag(kUeMaterials[0], kUeMaterials[1]);
+    syntax.addFlag(kNotSent[0], kNotSent[1]);
+    syntax.addFlag(kShowNotSent[0], kShowNotSent[1], MSyntax::kBoolean);
     syntax.addFlag(kDebugExtract[0], kDebugExtract[1], MSyntax::kString);
     syntax.addFlag(kFile[0], kFile[1], MSyntax::kString);
     syntax.addFlag(kDebugTrack[0], kDebugTrack[1], MSyntax::kString);
@@ -564,6 +568,28 @@ MStatus LuvCommand::doIt(const MArgList& args) {
     if (db.isFlagSet(kUeMaterials[0])) {
         // The last material list UE sent (empty before the first one).
         setResult(materialAttrs::ueMaterials());
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kNotSent[0])) {
+        // Visible items UE does not get, as category and DAG path pairs:
+        // {"gpuCache", "|set|setShape", "NURBS", "|lid|lidShape", ...}.
+        const LuvSceneTracker& tracker = LuvSceneTracker::get();
+        const std::vector<notSent::Item> items = tracker.active() ? tracker.notSentItems() : notSent::collect();
+        MStringArray result;
+        for (const notSent::Item& item : items) {
+            result.append(item.category);
+            result.append(item.path.fullPathName());
+        }
+        setResult(result);
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kShowNotSent[0])) {
+        // The viewport line naming them (kept across sessions).
+        bool on = true;
+        db.getFlagArgument(kShowNotSent[0], 0, on);
+        notSent::setShowInViewport(on);
+        if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
+        setResult(notSent::showInViewport());
         return MS::kSuccess;
     }
     if (db.isFlagSet(kPullCamera[0])) {

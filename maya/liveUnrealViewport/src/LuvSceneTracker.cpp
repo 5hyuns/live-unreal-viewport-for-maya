@@ -236,6 +236,9 @@ void LuvSceneTracker::start() {
     clearSlots();
     commands_.clear();
     mayaOnly_.clear();
+    notSent_.clear();
+    notSentSummary_.clear();
+    notSentWarned_.clear();
     removed_.clear();
     dirtyShapes_.clear();
     dirtyTransforms_.clear();
@@ -256,6 +259,8 @@ void LuvSceneTracker::stop() {
     clearSlots();
     commands_.clear();
     mayaOnly_.clear();
+    notSent_.clear();
+    notSentSummary_.clear();
     removed_.clear();
     setRecordFile("");
     active_ = false;
@@ -355,6 +360,8 @@ void LuvSceneTracker::onSceneReset(void* clientData) {
     self->levelSent_.clear();
     materialAttrs::reset();
     self->mayaOnly_.clear();
+    self->notSent_.clear();
+    self->notSentSummary_.clear();
     self->removed_.clear();
     self->dirtyShapes_.clear();
     self->dirtyTransforms_.clear();
@@ -529,6 +536,21 @@ void LuvSceneTracker::rebuild() {
             ensureNode(path, NodeKind::EngineActor, parentId);
         }
     }
+
+    // Not-sent items are watched too (hidden ones as well), so that showing
+    // or hiding one updates the list.
+    notSent_ = notSent::collect([&](const MDagPath& path) {
+        watchNode(path.node(), true, watched);
+        for (MDagPath up = path; (up.pop(), up.length() > 0);) watchNode(up.node(), false, watched);
+    });
+    notSentSummary_ = notSent::summary(notSent_);
+    bool newCategory = false;
+    for (const char* category : notSent::categories(notSent_)) {
+        if (std::find(notSentWarned_.begin(), notSentWarned_.end(), category) != notSentWarned_.end()) continue;
+        notSentWarned_.emplace_back(category);
+        newCategory = true;
+    }
+    if (newCategory) MGlobal::displayWarning(notSent::warningText(notSent_));
 
     for (auto it = nodes_.begin(); it != nodes_.end();) {
         if (it->second->seen) {

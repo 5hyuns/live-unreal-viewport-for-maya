@@ -59,6 +59,7 @@
 #include "LuvGeometry.h"
 #include "LuvLights.h"
 #include "LuvMaterialAttrs.h"
+#include "LuvNotSent.h"
 #include "LuvProtocol.h"
 
 namespace luv {
@@ -183,6 +184,12 @@ public:
     // Streamed meshes that are selected themselves or through an ancestor.
     MSelectionList selectedStreamedShapes() const;
 
+    // Visible scene items UE does not get (LuvNotSent), as of the last
+    // update(). A Script Editor warning lists them when the tracker starts
+    // and again when a category appears that was not there before.
+    const std::vector<notSent::Item>& notSentItems() const { return notSent_; }
+    const MString& notSentSummary() const { return notSentSummary_; }  // "gpuCache 3, NURBS 2"
+
 private:
     struct Key {
         MObjectHandle node;
@@ -283,6 +290,9 @@ private:
     std::string levelSent_;  // the level UE was last asked to open
     bool sendLights_ = true; // luvSettings sendLights as of the last rebuild
     MSelectionList mayaOnly_;
+    std::vector<notSent::Item> notSent_;
+    MString notSentSummary_;
+    std::vector<std::string> notSentWarned_;  // categories already named in a warning
     std::unordered_set<unsigned> dirtyShapes_, dirtyTransforms_;  // MObjectHandle hash codes
     std::unordered_set<unsigned> shadingChangedShapes_;            // MObjectHandle hash codes
     std::unordered_set<unsigned> editedShapes_;                    // dirty while no time change was pending

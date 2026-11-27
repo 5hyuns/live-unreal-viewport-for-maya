@@ -759,6 +759,8 @@ public:
     void setStatus(const MString& text) { status_ = text; }
     // A red line above the status line; empty hides it.
     void setWarning(const MString& text) { warning_ = text; }
+    // An orange line above those, naming what UE does not get; empty hides it.
+    void setNotice(const MString& text) { notice_ = text; }
 
     bool hasUIDrawables() const override { return true; }
 
@@ -768,9 +770,15 @@ public:
         draw.beginDrawable();
         draw.setColor(MColor(1.0f, 0.85f, 0.3f));
         draw.text2d(MPoint(12.0, double(h) - 28.0), status_, MUIDrawManager::kLeft);
+        double lineY = double(h) - 46.0;
         if (warning_.length() > 0) {
             draw.setColor(MColor(1.0f, 0.25f, 0.2f));
-            draw.text2d(MPoint(12.0, double(h) - 46.0), warning_, MUIDrawManager::kLeft);
+            draw.text2d(MPoint(12.0, lineY), warning_, MUIDrawManager::kLeft);
+            lineY -= 18.0;
+        }
+        if (notice_.length() > 0) {
+            draw.setColor(MColor(1.0f, 0.55f, 0.1f));
+            draw.text2d(MPoint(12.0, lineY), notice_, MUIDrawManager::kLeft);
         }
         draw.endDrawable();
     }
@@ -778,6 +786,7 @@ public:
 private:
     MString status_;
     MString warning_;
+    MString notice_;
 };
 
 // ---------------------------------------------------------------------------
@@ -1098,6 +1107,12 @@ MStatus LuvRenderOverride::setup(const MString& destination) {
     } else if (const MFrameContext* frame = getFrameContext()) {
         exchangeWithUe(*frame);
     }
+    // Items Maya draws over the UE image without UE lighting; not in
+    // playblast images.
+    const LuvSceneTracker& items = LuvSceneTracker::get();
+    const bool notice = LuvConnection::get().isConnected() && items.active() && !items.notSentItems().empty() &&
+                        !MConditionMessage::getConditionState("playblasting") && notSent::showInViewport();
+    hud_->setNotice(notice ? "Not in Unreal (drawn by Maya): " + items.notSentSummary() : MString());
 
     opCount_ = 0;
     const LuvSceneTracker& tracker = LuvSceneTracker::get();

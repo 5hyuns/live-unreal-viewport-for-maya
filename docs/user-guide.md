@@ -34,7 +34,7 @@ Start Maya: the **Live Unreal** menu appears in the main menu bar. The UE plugin
 
 The viewport now shows UE's render from Maya's camera. **Stop Live** puts every viewport that shows UE back to Viewport 2.0 and disconnects. While live, the editor and viewport choices are locked; the badge at the top reads LIVE, CONNECTED or OFFLINE, and the line under the button tells the connected project and UE's frame rate while UE renders.
 
-Below the button the panel has three folding sections, all scene settings of §9 (the first change makes the scene's `luvSettings` node, starting from the values in use until then):
+Below the button the panel has three folding sections of scene settings (§9; the first change makes the scene's `luvSettings` node, starting from the values in use until then), and a fourth, **Not in Unreal**, listing what UE does not get (§3):
 
 - **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns everything back on. The options apply to playblasts too.
 - **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
@@ -55,6 +55,7 @@ While connected, the UE editor keeps running at full speed in the background (it
 ## 3. The viewport
 
 - **What is sent:** visible polygon meshes (their deformed shape every frame), transforms, lights, Engine Actors and the camera. Hidden and intermediate shapes are not sent.
+- **What is not sent:** NURBS surfaces, GPU caches (`gpuCache`), USD stages, Bifrost graph shapes, particle instancers, particles and nParticles, and hair (XGen, hair systems, Paint Effects hair). Maya draws them over the UE image, so they show without UE lighting, and UE shows no shadow or reflection of them. While live, the viewport names them in an orange line (*Not in Unreal (drawn by Maya): gpuCache 3, NURBS 2*), the Script Editor gets a warning naming up to five of them when you connect and again when a new kind appears, and the Live Panel's **Not in Unreal** section lists each one: *Select* selects the chosen items in Maya (all when none is chosen), *Show in the viewport* turns the orange line off and on (kept across sessions; never in playblasts). Curves, locators, joints, cameras and light icons are Maya's own UI and are not listed. From a script: `liveUnrealViewport -notSent` returns kind and DAG path pairs; `liveUnrealViewport -showNotSent off` hides the line. To see such an item in UE, convert it to a polygon mesh (for a GPU cache, load the Alembic file as a mesh).
 - **Maya-only meshes:** select meshes and use *Maya Only On for Selection* (sets `luvMayaOnly` on the shape) for guides and proxies that Maya should draw and UE should not; *Maya Only Off for Selection* sends them again.
 - **Selection:** a selected mesh shows Maya's wireframe over the UE image.
 - **After a move:** while the camera or the scene moves, UE's motion blur and temporal anti-aliasing smear the image as in UE's own viewport. When it stops, Maya asks UE once more for the still view with `renderWarmup` extra passes (§4), so the image settles sharp within a fraction of a second. A still viewport then asks UE for nothing new; a redraw at least a second later fetches what changed on the UE side only (its sky, particles, edits in the editor).
@@ -147,6 +148,7 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 - **"UE not responding: playblast frames show the last UE image":** UE stalled for more than 2 s during a playblast; the movie used the last UE image for those frames. The warning clears when UE answers again.
 - **Black or dark image:** the level has no lights or a strong exposure setting; check the level in UE. A material shows the default material when its path is wrong (Maya prints a warning naming the shading group).
 - **Slow on OpenGL Core:** OpenGL Core copies each image through memory. Switch Viewport 2.0 to DirectX 11 (*Preferences > Display > Rendering engine*) for the GPU path.
+- **An object looks flat or unlit, or casts no shadow in UE:** it is not a polygon mesh, so Maya draws it (§3, *What is not sent*); the orange viewport line and the panel's *Not in Unreal* section name it.
 - **UE messages** (warnings about materials, properties, assets) are shown in Maya's Script Editor.
 
 ## 12. Known limits

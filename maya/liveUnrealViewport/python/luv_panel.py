@@ -193,6 +193,46 @@ class LiveModel(object):
     def load_level(self, path):
         cmds.liveUnrealViewport(loadLevel=path)
 
+    # --- Not in Unreal -------------------------------------------------------
+    def not_sent(self):
+        """Visible items UE does not get, as (category, DAG path) pairs."""
+        flat = cmds.liveUnrealViewport(notSent=True) or []
+        return list(zip(flat[0::2], flat[1::2]))
+
+    @staticmethod
+    def not_sent_summary(items):
+        """'gpuCache 3, NURBS 2' (categories in the order they appear)."""
+        counts = []
+        for category, _ in items:
+            for entry in counts:
+                if entry[0] == category:
+                    entry[1] += 1
+                    break
+            else:
+                counts.append([category, 1])
+        return ", ".join("%s %d" % (c, n) for c, n in counts)
+
+    @staticmethod
+    def show_not_sent():
+        """Whether the viewport shows the 'Not in Unreal' line."""
+        return not cmds.optionVar(exists="luvShowNotSent") or bool(cmds.optionVar(query="luvShowNotSent"))
+
+    @staticmethod
+    def set_show_not_sent(on):
+        return cmds.liveUnrealViewport(showNotSent=bool(on))
+
+    @staticmethod
+    def select_not_sent(paths):
+        """Selects the given items in Maya (their transforms)."""
+        targets = []
+        for path in paths:
+            parent = (cmds.listRelatives(path, parent=True, fullPath=True) or [path])[0]
+            if parent not in targets:
+                targets.append(parent)
+        if targets:
+            cmds.select(targets, replace=True)
+        return targets
+
 
 _window = None
 
@@ -427,6 +467,30 @@ def _window_class():
             self.lights.toggled.connect(lambda on: self._set("sendLights", on))
             self.scale.editingFinished.connect(lambda: self._set("lightIntensityScale", self.scale.value()))
 
+            # --- what UE does not get ---
+            self.not_sent_text = QtWidgets.QLabel()
+            self.not_sent_text.setWordWrap(True)
+            self.not_sent_list = QtWidgets.QListWidget()
+            self.not_sent_list.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+            self.not_sent_list.setMaximumHeight(120)
+            self.not_sent_list.itemDoubleClicked.connect(lambda *_: self._select_not_sent())
+            select = QtWidgets.QPushButton("Select")
+            select.setObjectName("luvFlat")
+            select.setToolTip("Select the chosen items in Maya (all when none is chosen)")
+            select.clicked.connect(self._select_not_sent)
+            self.not_sent_show = QtWidgets.QCheckBox("Show in the viewport")
+            self.not_sent_show.setToolTip("A line in the live viewport names what Maya draws without UE")
+            self.not_sent_show.toggled.connect(self._show_not_sent)
+            not_sent_row = QtWidgets.QHBoxLayout()
+            not_sent_row.addWidget(self.not_sent_show)
+            not_sent_row.addStretch(1)
+            not_sent_row.addWidget(select)
+            self.not_sent_card = Section("Not in Unreal", expanded=False)
+            self.not_sent_card.form.addRow(self.not_sent_text)
+            self.not_sent_card.form.addRow(self.not_sent_list)
+            self.not_sent_card.form.addRow(not_sent_row)
+            self._not_sent = None
+
             note = QtWidgets.QLabel("Options are saved with the Maya scene.")
             note.setObjectName("luvSubtle")
 
@@ -434,7 +498,7 @@ def _window_class():
             column = QtWidgets.QVBoxLayout(content)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(10)
-            for card in (connection, view, render, scene):
+            for card in (connection, view, render, scene, self.not_sent_card):
                 column.addWidget(card)
             column.addWidget(note)
             column.addStretch(1)
@@ -540,6 +604,8 @@ def _window_class():
             self.warmup.setValue(m.setting("renderWarmup"))
             self.engine.setValue(m.setting("engineWarmup"))
             self.level.setText(m.level())
+            self.not_sent_show.setChecked(m.show_not_sent())
+            self._not_sent = None
             self._loading = False
             self.update_state()
 
@@ -566,6 +632,25 @@ def _window_class():
             if connected:
                 self._error = ""
             self.status.setText(self._error or self.model.status_text())
+            self._update_not_sent()
+
+        def _update_not_sent(self):
+            items = self.model.not_sent()
+            if items == self._not_sent:
+                return
+            self._not_sent = items
+            summary = self.model.not_sent_summary(items)
+            self.not_sent_card.toggle.setText("Not in Unreal (%s)" % summary if items else "Not in Unreal")
+            self.not_sent_text.setText(
+                "Maya draws these over the UE image, without UE lighting or shadows." if items
+                else "Every visible item goes to Unreal.")
+            self.not_sent_list.clear()
+            for category, path in items:
+                item = QtWidgets.QListWidgetItem("%s   %s" % (category, path.split("|")[-1]))
+                item.setData(QtCore.Qt.UserRole, path)
+                item.setToolTip(path)
+                self.not_sent_list.addItem(item)
+            self.not_sent_list.setVisible(bool(items))
 
         def _show_exposure(self, auto):
             for widget in (self.compensation_row, self.compensation_label):
@@ -600,6 +685,15 @@ def _window_class():
             self.model.reset_view()
             cmds.refresh(force=True)
             self.refresh()
+
+        def _select_not_sent(self):
+            chosen = self.not_sent_list.selectedItems() or [
+                self.not_sent_list.item(i) for i in range(self.not_sent_list.count())]
+            self.model.select_not_sent([i.data(QtCore.Qt.UserRole) for i in chosen])
+
+        def _show_not_sent(self, on):
+            if not self._loading:
+                self.model.set_show_not_sent(on)
 
         def _open_level(self):
             self.model.load_level(self.level.text().strip())
