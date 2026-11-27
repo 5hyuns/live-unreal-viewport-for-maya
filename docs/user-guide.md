@@ -80,7 +80,7 @@ Each Maya shading group can point at a UE material asset, with parameter values 
 - The Material Window's **Mapping** tab lists every shading group by reference (namespace), with its shader, UE material and state: `auto` (matched by name), `auto-ambiguous (n)` (matched, with n candidates: the tooltip lists them, a double click offers them), `none` (no UE material with a matching name) or `manual` (chosen by you). The search box filters all columns; *Unmatched only* keeps `none` and `auto-ambiguous` rows. Drag a material from UE's list on the right onto a group (or select groups and press *Use selected UE material*, or double-click the material) to choose it by hand. *Auto-match all* matches again, *Refresh UE list* asks UE for its materials again, *Clear selected* keeps the selected groups on the default material, *Back to automatic* hands them back to the matching, and *Folder hint...* sets the UE folder whose materials win for the selected group's reference.
 - `liveUnrealViewport -listUeMaterials <folder>` asks UE again for the materials under a folder (`""` = `/Game`); `-ueMaterials` returns the last list UE sent (empty before the first). The matching runs again when the list arrives.
 - Commands behind the window: `liveUnrealViewport -materialAttrs <group>` adds the two attributes to a group, `-pickMaterial <group>` opens UE's picker, `-materialInfo <group>` returns UE's answer (result, path and parameters as text), `-materialCallback <python>` names a function called when UE's material answers change (used by the window).
-- Textures must be UE texture assets of the project or the engine.
+- **Texture parameters** take a UE texture asset (`/Game/Textures/T_Wood.T_Wood`) or an image file on disk (png, jpg, exr, tga, tif, bmp, hdr): *File...* next to the field chooses one. A file path may be relative to the Maya project (`sourceimages/wood.png`) or use environment variables, as in Maya's file nodes. UE loads the file without importing it into the project, builds it like the parameter's default texture (colour map, mask or normal map, with mipmaps) and loads it again when the file changes on disk (checked once a second; the viewport shows the new image at its next redraw). UDIM sets are not read; use one image per parameter.
 
 ## 6. Level, camera and scene
 
@@ -158,4 +158,4 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 - Collision answers traces in the editor world; physics simulation (Play/Simulate) runs on a copy of the level, which does not include the streamed meshes.
 - With 500k-triangle meshes on OpenGL Core and Maya's DG evaluation, about 4 % of UE frames are skipped at 24 fps.
 - The UE image is a tone-mapped sRGB image (no HDR path).
-- Textures must be UE assets of the project or the engine.
+- Texture files: one image per parameter (no UDIM sets). A normal map is read as it is, so one made for OpenGL-style normals (Maya's default) shows its green channel inverted in UE.

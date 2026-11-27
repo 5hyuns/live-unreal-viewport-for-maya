@@ -127,6 +127,31 @@ class MaterialAttrs(unittest.TestCase):
         self.assertEqual(params[3][2][0], 1.0)
         self.assertAlmostEqual(color[0], 0.8, places=5)  # base color still goes along
 
+    def test_texture_file_paths_are_sent_in_full(self):
+        # An image file written relative to the project (as Maya writes
+        # texture paths) reaches UE as the full path of the file; a UE
+        # object path and a full path are sent as they are.
+        import tempfile
+        root = tempfile.mkdtemp(prefix="luvproject")
+        os.makedirs(os.path.join(root, "sourceimages"))
+        image = os.path.join(root, "sourceimages", "wood.png")
+        open(image, "wb").close()
+        cmds.workspace(root, openWorkspace=True)
+        _, shape = make_cube()
+        sg = red_group(shape)
+        request()
+        cmds.liveUnrealViewport(materialAttrs=sg)
+        cmds.setAttr(sg + ".luvUeMaterial", "/Game/M/M_Test.M_Test", type="string")
+        set_param(sg, 0, "Albedo", TEXTURE, "sourceimages/wood.png")
+        set_param(sg, 1, "Mask", TEXTURE, "/Game/T/T_Mask.T_Mask")
+        set_param(sg, 2, "Detail", TEXTURE, image.replace("\\", "/"))
+        r = request()
+        _, params, _ = slots(r)[slot_of(r, "/Game/M/M_Test.M_Test")]
+        sent = dict((p[0], p[3]) for p in params)
+        self.assertEqual(os.path.normcase(os.path.normpath(sent["Albedo"])), os.path.normcase(os.path.normpath(image)))
+        self.assertEqual(sent["Mask"], "/Game/T/T_Mask.T_Mask")
+        self.assertEqual(os.path.normcase(os.path.normpath(sent["Detail"])), os.path.normcase(os.path.normpath(image)))
+
     def test_one_parameter_change_resends_only_that_slot(self):
         _, shape = make_cube()
         sg = red_group(shape)

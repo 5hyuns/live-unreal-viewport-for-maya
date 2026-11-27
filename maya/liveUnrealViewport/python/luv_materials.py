@@ -15,11 +15,15 @@ UE materials dragged from UE's list onto a group.
 MaterialModel holds the logic and needs no Qt; MaterialWindow is the PySide6
 view on top of it.
 """
+import os
+
 import maya.cmds as cmds
 
 import luv_material_sync
 
 KINDS = ("scalar", "vector", "texture", "switch")
+# Image files UE can load for a texture parameter.
+TEXTURE_FILE_FILTER = "Images (*.png *.jpg *.jpeg *.exr *.tga *.tif *.tiff *.bmp *.hdr);;All files (*.*)"
 SCALAR, VECTOR, TEXTURE, SWITCH = range(4)
 PLUGIN = "liveUnrealViewport"
 
@@ -591,9 +595,30 @@ def _window_class():
                 w.clicked.connect(choose)
                 return w
             if p.kind == TEXTURE:
-                w = QtWidgets.QLineEdit(p.current or "")
-                w.setPlaceholderText("/Game/Textures/T_Name.T_Name")
-                w.editingFinished.connect(lambda: write(w.text()))
+                # A UE texture asset or an image file on disk.
+                line = QtWidgets.QLineEdit(p.current or "")
+                line.setPlaceholderText("/Game/Textures/T_Name.T_Name or an image file")
+                line.setToolTip("A UE texture asset path, or an image file (png, jpg, exr, tga, tif...) "
+                                "that UE loads without importing it")
+                line.editingFinished.connect(lambda: write(line.text().strip()))
+
+                def browse():
+                    start = os.path.dirname(line.text()) if os.path.isabs(line.text()) else \
+                        cmds.workspace(query=True, rootDirectory=True)
+                    files = cmds.fileDialog2(caption="Texture file for " + p.name, fileMode=1, startingDirectory=start,
+                                             fileFilter=TEXTURE_FILE_FILTER) or []
+                    if files:
+                        line.setText(files[0])
+                        write(files[0])
+
+                pick = QtWidgets.QPushButton("File...")
+                pick.setToolTip("Choose an image file")
+                pick.clicked.connect(browse)
+                w = QtWidgets.QWidget()
+                row = QtWidgets.QHBoxLayout(w)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(line, 1)
+                row.addWidget(pick)
                 return w
             w = QtWidgets.QCheckBox()
             w.setChecked(bool(p.current))

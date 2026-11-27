@@ -170,6 +170,11 @@ void FLuvMaterialSlots::Warn(uint64 SlotId, FSlot& Slot, const FString& Message)
 void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<FLuvParam>& Params, const FLinearColor& BaseColor)
 {
 	FSlot& Slot = Slots.FindOrAdd(SlotId);
+	if (&Params != &Slot.LastParams)
+	{
+		Slot.LastParams = Params;
+	}
+	Slot.LastBaseColor = BaseColor;
 	if (!Slot.bLoaded || Slot.Path != Path)
 	{
 		Load(SlotId, Slot, Path);
@@ -246,7 +251,22 @@ void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<F
 			Instance->SetVectorParameterValue(P->Name, P->Value);
 			break;
 		case ParamKind::Texture:
-			if (UTexture* Texture = Cast<UTexture>(LoadQuietly(P->Text)))
+			if (FLuvFileTextures::IsFilePath(P->Text))
+			{
+				// An image file: built like the parameter's default texture.
+				UTexture* Default = nullptr;
+				Parent->GetTextureParameterValue(FHashedMaterialParameterInfo(P->Name), Default);
+				FString Error;
+				if (UTexture* Texture = Files.Get(P->Text, FLuvFileTextures::FLook::Like(Default), Error))
+				{
+					Instance->SetTextureParameterValue(P->Name, Texture);
+				}
+				else
+				{
+					Warn(SlotId, Slot, FString::Printf(TEXT("parameter '%s': %s; ignored."), *P->Name.ToString(), *Error));
+				}
+			}
+			else if (UTexture* Texture = Cast<UTexture>(LoadQuietly(P->Text)))
 			{
 				Instance->SetTextureParameterValue(P->Name, Texture);
 			}
@@ -261,6 +281,35 @@ void FLuvMaterialSlots::Apply(uint64 SlotId, const FString& Path, const TArray<F
 	}
 }
 
+int32 FLuvMaterialSlots::ReloadChangedFiles()
+{
+	const TSet<FString> Changed = Files.Changed();
+	if (Changed.Num() == 0)
+	{
+		return 0;
+	}
+	TArray<uint64> Again;
+	for (const TPair<uint64, FSlot>& Pair : Slots)
+	{
+		for (const FLuvParam& P : Pair.Value.LastParams)
+		{
+			if (P.Kind == ParamKind::Texture && FLuvFileTextures::IsFilePath(P.Text) &&
+				Changed.Contains(FLuvFileTextures::KeyOf(P.Text)))
+			{
+				Again.Add(Pair.Key);
+				break;
+			}
+		}
+	}
+	for (uint64 SlotId : Again)
+	{
+		FSlot& Slot = Slots[SlotId];
+		const TArray<FLuvParam> Params = Slot.LastParams;
+		Apply(SlotId, Slot.Path, Params, Slot.LastBaseColor);
+	}
+	return Again.Num();
+}
+
 UMaterialInterface* FLuvMaterialSlots::Find(uint64 SlotId) const
 {
 	const FSlot* Slot = Slots.Find(SlotId);
@@ -270,6 +319,7 @@ UMaterialInterface* FLuvMaterialSlots::Find(uint64 SlotId) const
 void FLuvMaterialSlots::Clear()
 {
 	Slots.Empty();
+	Files.Clear();
 	Infos.Empty();
 	Problems.Empty();
 }
@@ -299,6 +349,7 @@ void FLuvMaterialSlots::AddReferencedObjects(FReferenceCollector& Collector)
 		Collector.AddReferencedObject(Pair.Value.Instance);
 	}
 	Collector.AddReferencedObject(LoadedDefault);
+	Files.AddReferencedObjects(Collector);
 }
 
 TArray<FString> LuvListMaterials(const FString& Folder)

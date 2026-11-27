@@ -7,6 +7,7 @@
 #include <atomic>
 
 #include "CoreMinimal.h"
+#include "LuvFileTextures.h"
 #include "LuvProtocolInclude.h"
 #include "UObject/GCObject.h"
 
@@ -105,6 +106,13 @@ public:
 	// Static switch permutations built for this slot (tests).
 	int32 PermutationBuilds(uint64 SlotId) const;
 
+	// Applies again the slots whose texture files changed on disk since they
+	// were built. Returns how many slots were applied.
+	int32 ReloadChangedFiles();
+
+	// Texture parameters may name an image file instead of a texture asset.
+	FLuvFileTextures& FileTextures() { return Files; }
+
 	// M_LuvDefault from the plugin content (the engine's default material if it is missing).
 	UMaterialInterface* DefaultMaterial();
 
@@ -124,6 +132,8 @@ private:
 		TObjectPtr<UMaterialInstanceConstant> SwitchInstance = nullptr;
 		TObjectPtr<UMaterialInstanceDynamic> Instance = nullptr;
 		TSet<FString> Warned;  // warnings already sent since the last load
+		TArray<FLuvParam> LastParams;  // the last Apply's list, for ReloadChangedFiles
+		FLinearColor LastBaseColor = FLinearColor::Gray;
 		int32 Builds = 0;
 	};
 
@@ -134,4 +144,5 @@ private:
 	TArray<FLuvMaterialInfo> Infos;
 	TArray<FLuvSlotProblem> Problems;
 	TObjectPtr<UMaterialInterface> LoadedDefault = nullptr;
+	FLuvFileTextures Files;
 };

@@ -146,5 +146,6 @@ private:
 	bool bLowLatencyActive = false;  // luv.LowLatency: r.OneFrameThreadLag 0 for the session
 	int32 SavedThreadLag = 1;
 	LuvCoords::EMayaUp LastUp = LuvCoords::EMayaUp::Y;
-	double ApplyMsSinceRender = 0.0;  // applied requests not yet shown in a rendered frame
+	double ApplyMsSinceRender = 0.0;
+	double NextFileCheckAt = 0.0;  // when texture files in use are checked for changes  // applied requests not yet shown in a rendered frame
 };

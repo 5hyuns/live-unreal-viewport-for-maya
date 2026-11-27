@@ -4,7 +4,12 @@
 //     -ExecCmds="Automation RunTests LiveUnrealViewport.Material" -testexit="Automation Test Queue Empty"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture.h"
+#include "Engine/Texture2D.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
+#include "ImageCore.h"
+#include "ImageUtils.h"
+#include "Misc/Paths.h"
 #include "LuvMaterialSlots.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -297,6 +302,84 @@ bool FLuvMaterialListWatchTest::RunTest(const FString&)
 	TestTrue(TEXT("a deleted material is a change"), Watch.Due(FPlatformTime::Seconds() + Quiet * 2.0, Folder));
 	TestFalse(TEXT("the list no longer holds it"), LuvListMaterials(Folder).Contains(Path));
 	Watch.Stop();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMaterialFileTextureTest, "LiveUnrealViewport.Material.FileTexture", LUV_TEST_FLAGS)
+bool FLuvMaterialFileTextureTest::RunTest(const FString& Parameters)
+{
+	TestTrue(TEXT("a drive path is a file"), FLuvFileTextures::IsFilePath(TEXT("C:/maps/wood.png")));
+	TestTrue(TEXT("backslashes too"), FLuvFileTextures::IsFilePath(TEXT("D:\\maps\\wood.png")));
+	TestTrue(TEXT("a network path is a file"), FLuvFileTextures::IsFilePath(TEXT("//server/maps/wood.png")));
+	TestFalse(TEXT("a UE path is not"), FLuvFileTextures::IsFilePath(kWhite));
+
+	// A 64 x 32 image: left half red, right half green.
+	const FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("LuvTests/luv_file_texture.png"));
+	FImage Image(64, 32, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+	TArrayView64<FColor> Pixels = Image.AsBGRA8();
+	for (int32 Y = 0; Y < 32; ++Y)
+	{
+		for (int32 X = 0; X < 64; ++X)
+		{
+			Pixels[Y * 64 + X] = X < 32 ? FColor::Red : FColor::Green;
+		}
+	}
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(File), true);
+	if (!TestTrue(TEXT("test image written"), FImageUtils::SaveImageByExtension(*File, Image)))
+	{
+		return false;
+	}
+
+	// Through a material's texture parameter: built like its default (a colour map).
+	FLuvMaterialSlots Slots;
+	Slots.Apply(7, kParams, {Texture(TEXT("Albedo"), *File)}, FLinearColor::Gray);
+	UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Slots.Find(7));
+	UTexture* Albedo = nullptr;
+	TestTrue(TEXT("the file is the parameter's texture"), Mid && Mid->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Albedo")), Albedo) &&
+		Albedo && Albedo->HasAnyFlags(RF_Transient));
+	UTexture2D* Built = Cast<UTexture2D>(Albedo);
+	if (TestNotNull(TEXT("a 2D texture"), Built))
+	{
+		TestTrue(TEXT("sRGB like the default colour map"), Built->SRGB);
+		if (FApp::CanEverRender())  // without a renderer (-nullrhi) no pixels are built
+		{
+			TestEqual(TEXT("its width"), Built->GetSizeX(), 64);
+			TestTrue(TEXT("with mipmaps"), Built->GetNumMips() > 1);
+		}
+	}
+	TestEqual(TEXT("no problems"), Slots.TakeProblems().Num(), 0);
+
+	FLuvFileTextures& Files = Slots.FileTextures();
+	const int32 Before = Files.Builds();
+	Slots.Apply(7, kParams, {Texture(TEXT("Albedo"), *File)}, FLinearColor::Gray);
+	TestEqual(TEXT("the same file is not built again"), Files.Builds(), Before);
+
+	TestEqual(TEXT("nothing to reload while the file is unchanged"), Slots.ReloadChangedFiles(), 0);
+	IFileManager::Get().SetTimeStamp(*File, FDateTime::UtcNow() - FTimespan::FromMinutes(5));
+	TestEqual(TEXT("a file changed on disk reloads the slot using it"), Slots.ReloadChangedFiles(), 1);
+	TestEqual(TEXT("built again"), Files.Builds(), Before + 1);
+	TestEqual(TEXT("and once only"), Slots.ReloadChangedFiles(), 0);
+
+	FString Error;
+	FLuvFileTextures::FLook Linear;
+	Linear.bSRGB = false;
+	Linear.Compression = TC_Masks;
+	UTexture2D* Mask = Files.Get(File, Linear, Error);
+	TestTrue(TEXT("another look builds a linear texture"), Mask && !Mask->SRGB && Mask->CompressionSettings == TC_Masks);
+
+	IFileManager::Get().SetTimeStamp(*File, FDateTime::UtcNow() + FTimespan::FromMinutes(1));
+	const int32 BeforeTouch = Files.Builds();
+	Files.Get(File, Linear, Error);
+	TestEqual(TEXT("a changed file is built again"), Files.Builds(), BeforeTouch + 1);
+
+	TestNull(TEXT("a missing file gives no texture"), Files.Get(File + TEXT(".missing.png"), Linear, Error));
+	TestTrue(TEXT("and says so"), Error.Contains(TEXT("not found")));
+
+	Slots.Apply(8, kParams, {Texture(TEXT("Albedo"), TEXT("C:/no/such/file.png"))}, FLinearColor::Gray);
+	TArray<FLuvSlotProblem> Problems = Slots.TakeProblems();
+	TestTrue(TEXT("a missing file is a warning naming the parameter"), Problems.Num() == 1 && !Problems[0].bError &&
+		Problems[0].Message.Contains(TEXT("Albedo")));
+	IFileManager::Get().Delete(*File);
 	return true;
 }
 

@@ -2,6 +2,7 @@
 
 #include <maya/MDGModifier.h>
 #include <maya/MFnCompoundAttribute.h>
+#include <maya/MFileObject.h>
 #include <maya/MFnDependencyNode.h>
 #include <maya/MFnEnumAttribute.h>
 #include <maya/MFnNumericAttribute.h>
@@ -79,6 +80,18 @@ MString melQuote(const std::string& s) {
 
 std::string plugString(const MPlug& plug) { return plug.asString().asUTF8(); }
 
+// A texture value is a UE object path (/Game/...) or an image file. A file
+// may be written as Maya writes texture paths (relative to the project,
+// with environment variables); UE gets the full path of the file found.
+std::string texturePath(const MPlug& plug) {
+    const MString text = plug.asString();
+    if (text.length() == 0 || text.asChar()[0] == '/') return text.asUTF8();
+    MFileObject file;
+    file.setRawFullName(text);
+    const MString resolved = file.resolvedFullName();
+    return (resolved.length() ? resolved : text).asUTF8();
+}
+
 MString& callback() {
     static MString python;
     return python;
@@ -141,7 +154,7 @@ void readParams(MPlug params, std::vector<LuvParamValue>& out) {
                 for (int k = 0; k < 4; ++k) p.value[k] = float(v[k]);
                 break;
             }
-            case ParamKind::Texture: p.text = plugString(entry.child(4)); break;
+            case ParamKind::Texture: p.text = texturePath(entry.child(4)); break;
             case ParamKind::Switch: p.value[0] = entry.child(5).asBool() ? 1.0f : 0.0f; break;
             default: continue;
         }
