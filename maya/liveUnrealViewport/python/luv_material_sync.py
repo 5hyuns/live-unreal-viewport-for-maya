@@ -58,6 +58,57 @@ def shader_of(sg):
     return shaders[0] if shaders else ""
 
 
+# What a group shows in Unreal, first that applies: a UE material chosen by
+# hand, a UE material matched by name, the Maya shader's file texture on UE's
+# default material, the Maya shader's colour on UE's default material (gray
+# when the colour comes from anything but a plain value or a file texture).
+SHOWS_CHOSEN, SHOWS_BY_NAME, SHOWS_TEXTURE, SHOWS_COLOR = (
+    "UE material (chosen)", "UE material (by name)", "Maya texture", "Maya colour")
+
+
+def _texture_file(shader):
+    """The image of a file node connected straight to the shader's base
+    colour (the plug-in sends that one to UE's default material), or ""."""
+    if not shader:
+        return ""
+    for attr in ("baseColor", "color"):
+        if cmds.attributeQuery(attr, node=shader, exists=True):
+            source = cmds.connectionInfo("%s.%s" % (shader, attr), sourceFromDestination=True)
+            node = source.split(".")[0] if source else ""
+            if node and cmds.nodeType(node) == "file":
+                return cmds.getAttr(node + ".fileTextureName") or ""
+            return ""
+    return ""
+
+
+def _vertex_colors(sg):
+    """How the group's meshes show their vertex colours ("overwrite",
+    "multiply"), "" when none of them shows any."""
+    for member in cmds.sets(sg, query=True) or []:
+        node = member.split(".")[0]
+        shapes = ([node] if cmds.nodeType(node) == "mesh" else
+                  cmds.listRelatives(node, shapes=True, fullPath=True, noIntermediate=True, type="mesh") or [])
+        for shape in shapes:
+            if not cmds.getAttr(shape + ".displayColors") or not cmds.polyColorSet(shape, query=True,
+                                                                                    allColorSets=True):
+                continue
+            blend = cmds.getAttr(shape + ".materialBlend", asString=True) or ""
+            return "overwrite" if blend.lower() == "overwrite" else "multiply"
+    return ""
+
+
+def shows(sg, current=None):
+    """What the group shows in Unreal (one of SHOWS_*), with ", vertex
+    colours (<blend>)" when it is on UE's default material and its meshes
+    show vertex colours."""
+    current = current or state(sg)
+    if _material(sg):
+        return SHOWS_CHOSEN if current == match.MANUAL else SHOWS_BY_NAME
+    out = SHOWS_TEXTURE if _texture_file(shader_of(sg)) else SHOWS_COLOR
+    colors = _vertex_colors(sg)
+    return out + (", vertex colours (%s)" % colors if colors else "")
+
+
 def groups():
     """Shading groups with members, except Maya's particle group."""
     return [sg for sg in sorted(cmds.ls(type="shadingEngine") or [])
@@ -85,7 +136,7 @@ def set_folder_hint(namespace, folder):
 
 
 def rows(paths=None, only=None):
-    """[{group, namespace, shader, material, state, candidates}] for the table.
+    """[{group, namespace, shader, material, state, shows, candidates}] for the table.
     paths: UE's material list (default: the last one UE sent)."""
     index = match.Index(cmds.liveUnrealViewport(ueMaterials=True) or [] if paths is None else paths)
     hints = folder_hints()
@@ -97,7 +148,8 @@ def rows(paths=None, only=None):
         if current == match.AUTO and len(found) > 1:
             current = match.AMBIGUOUS
         out.append({"group": sg, "namespace": match.namespace_of(sg), "shader": shader,
-                    "material": _material(sg), "state": current, "candidates": found})
+                    "material": _material(sg), "state": current, "shows": shows(sg, current),
+                    "candidates": found})
     return out
 
 

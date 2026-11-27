@@ -66,6 +66,8 @@ def main(folder):
                 ok &= got_maya == expected[name]
         print(line)
         print("          UE levels " + "  ".join("(%3.0f %3.0f %3.0f)" % patch(ue, p) for p in points))
+        if maya is not None and name != "uv1":
+            print("        Maya levels " + "  ".join("(%3.0f %3.0f %3.0f)" % patch(maya, p) for p in points))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

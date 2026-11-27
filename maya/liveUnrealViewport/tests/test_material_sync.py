@@ -16,6 +16,7 @@ import maya.cmds as cmds
 
 from test_meshes import FAKE_UE, PLUGIN, make_cube, request, through_file, wait_until
 from test_materials import slots
+from test_shader_look import enum_index, file_texture, write_png
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "python"))
 import luv_material_match as match  # noqa: E402
@@ -310,6 +311,96 @@ class FromUe(unittest.TestCase):
         self.assertEqual(cmds.getAttr(rock + ".luvUeMaterial"), "/Game/Env/M_Rock.M_Rock")
         self.assertEqual(cmds.getAttr(chair + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
         self.assertEqual(sync.state(chair), match.MANUAL)
+
+
+class Priority(unittest.TestCase):
+    """What a group shows in UE, first that applies: a material chosen by
+    hand, a material matched by name, the Maya file texture, the Maya colour.
+    Checked in what the plug-in sends and in the Mapping tab's rows."""
+
+    def setUp(self):
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin(PLUGIN, quiet=True)
+        fd, self.png = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        write_png(self.png)
+
+    def tearDown(self):
+        cmds.file(new=True, force=True)
+        os.remove(self.png)
+
+    def sent(self):
+        (slot,) = slots(request()).values()
+        path, params, color = slot
+        return path, sorted(p[0] for p in params), color
+
+    def shows(self, sg):
+        (row,) = [r for r in sync.rows(UE) if r["group"] == sg]
+        return row["shows"]
+
+    def test_chosen_then_by_name_then_texture(self):
+        sg = lambert_group("skin_SG", make_cube()[0])
+        shader = sync.shader_of(sg)
+        file_texture(self.png, shader + ".color")
+        textured = ["BaseColorTexture", "BaseColorTextureSrgb", "BaseColorUV"]
+
+        # No UE list yet: the Maya texture.
+        self.assertEqual(self.sent()[:2], ("", textured))
+        self.assertEqual(self.shows(sg), sync.SHOWS_TEXTURE)
+
+        # A UE material with the group's name wins over the texture.
+        sync.auto_match(UE)
+        self.assertEqual(self.sent()[:2], ("/Game/Chars/Hero/MI_Skin.MI_Skin", []))
+        self.assertEqual(self.shows(sg), sync.SHOWS_BY_NAME)
+
+        # A material chosen by hand wins over the name, and stays.
+        sync.set_manual(sg, "/Game/Props/M_Chair.M_Chair")
+        sync.auto_match(UE)
+        self.assertEqual(self.sent()[:2], ("/Game/Props/M_Chair.M_Chair", []))
+        self.assertEqual(self.shows(sg), sync.SHOWS_CHOSEN)
+
+        # Cleared by hand: no UE material, so the Maya texture again, and
+        # the name match does not come back.
+        sync.set_manual(sg, "")
+        sync.auto_match(UE)
+        self.assertEqual(self.sent()[:2], ("", textured))
+        self.assertEqual(self.shows(sg), sync.SHOWS_TEXTURE)
+
+        # Back to automatic: the name match again.
+        sync.release(sg)
+        sync.auto_match(UE)
+        self.assertEqual(self.sent()[0], "/Game/Chars/Hero/MI_Skin.MI_Skin")
+
+    def test_colour_without_texture_or_match(self):
+        sg = lambert_group("lambert9SG", make_cube()[0])
+        cmds.setAttr(sync.shader_of(sg) + ".color", 0.2, 0.4, 0.6, type="double3")
+        sync.auto_match(UE)
+        path, params, color = self.sent()
+        self.assertEqual((path, params), ("", []))
+        self.assertEqual([round(c, 3) for c in color], [0.2, 0.4, 0.6, 1.0])
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR)
+
+        # Another node on the colour: UE's default gray, shown as the colour.
+        ramp = cmds.shadingNode("ramp", asTexture=True)
+        cmds.connectAttr(ramp + ".outColor", sync.shader_of(sg) + ".color")
+        self.assertEqual(self.sent()[2], (0.5, 0.5, 0.5, 1.0))
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR)
+
+    def test_vertex_colours_named_on_the_default_material_only(self):
+        box, shape = make_cube()
+        sg = lambert_group("lambert9SG", box)
+        cmds.polyColorPerVertex(box, rgb=(0.0, 1.0, 0.0), colorDisplayOption=True)
+        cmds.setAttr(shape + ".displayColors", 1)
+        cmds.setAttr(shape + ".materialBlend", enum_index(shape, "materialBlend", "Multiply"))
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colours (multiply)")
+        cmds.setAttr(shape + ".materialBlend", enum_index(shape, "materialBlend", "Overwrite"))
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colours (overwrite)")
+        cmds.setAttr(shape + ".displayColors", 0)
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR)
+
+        cmds.setAttr(shape + ".displayColors", 1)
+        sync.set_manual(sg, "/Game/Props/M_Chair.M_Chair")
+        self.assertEqual(self.shows(sg), sync.SHOWS_CHOSEN)
 
 
 if __name__ == "__main__":

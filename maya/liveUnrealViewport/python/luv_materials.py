@@ -370,7 +370,10 @@ def _window_class():
             self.map_unmatched.toggled.connect(lambda _=False: self._refresh_mapping())
 
             self.map_tree = GroupTree()
-            self.map_tree.setHeaderLabels(["Shading group", "Shader", "UE material", "State"])
+            self.map_tree.setHeaderLabels(["Shading group", "Shader", "UE material", "State", "In Unreal"])
+            self.map_tree.headerItem().setToolTip(
+                4, "What UE shows, first that applies: a UE material chosen by hand, a UE material\n"
+                   "matched by name, the Maya file texture, the Maya colour (gray if it cannot be read)")
             self.map_tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
             self.map_tree.setAcceptDrops(True)
             self.map_tree.setDragDropMode(QtWidgets.QAbstractItemView.DropOnly)
@@ -449,7 +452,8 @@ def _window_class():
                 if state == "auto-ambiguous":
                     state += " (%d)" % len(row["candidates"])
                 short = row["group"][len(ns) + 1:] if ns else row["group"]
-                item = QtWidgets.QTreeWidgetItem([short, row["shader"], row["material"] or "(default material)", state])
+                item = QtWidgets.QTreeWidgetItem([short, row["shader"], row["material"] or "(default material)", state,
+                                                  row["shows"]])
                 item.setData(0, ROLE, row["group"])
                 item.setData(1, ROLE, ns)
                 item.setToolTip(2, "\n".join(row["candidates"]) or "no UE material with a matching name")
@@ -458,7 +462,7 @@ def _window_class():
                 parent.addChild(item)
                 if row["group"] in keep:
                     item.setSelected(True)
-            for c in range(4):
+            for c in range(5):
                 self.map_tree.resizeColumnToContents(c)
             self._refresh_ue_list()
 
