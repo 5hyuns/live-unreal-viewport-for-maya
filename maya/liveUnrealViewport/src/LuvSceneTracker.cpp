@@ -251,6 +251,7 @@ void readBaseColor(const MObject& shadingGroup, float out[4], std::vector<LuvPar
 void LuvSceneTracker::start() {
     clearCallbacks();
     prepared_.clear();
+    order_.clear();
     nodes_.clear();
     clearSlots();
     commands_.clear();
@@ -274,6 +275,7 @@ void LuvSceneTracker::start() {
 void LuvSceneTracker::stop() {
     clearCallbacks();
     prepared_.clear();
+    order_.clear();
     nodes_.clear();
     clearSlots();
     commands_.clear();
@@ -373,6 +375,7 @@ void LuvSceneTracker::onSceneReset(void* clientData) {
     self->nodeCallbacks_.clear();
     self->tags_.clear();
     self->prepared_.clear();
+    self->order_.clear();
     self->nodes_.clear();
     self->clearSlots();
     self->commands_.clear();  // they name nodes of the old scene
@@ -598,6 +601,21 @@ void LuvSceneTracker::rebuild() {
         if (it->second->delivered) removed_.emplace_back(it->second->id, it->second->depth);
         it = nodes_.erase(it);
     }
+
+    order_.clear();
+    order_.reserve(nodes_.size());
+    for (auto& [key, node] : nodes_) order_.push_back(node.get());
+    std::sort(order_.begin(), order_.end(), [](const Node* a, const Node* b) {
+        return a->depth != b->depth ? a->depth < b->depth : a->id < b->id;
+    });
+    std::unordered_map<uint64_t, int> indexById;
+    indexById.reserve(order_.size());
+    for (int i = 0; i < int(order_.size()); ++i) {
+        Node& n = *order_[i];
+        auto parent = indexById.find(n.parentId);
+        n.parentIndex = parent == indexById.end() ? -1 : parent->second;
+        indexById.emplace(n.id, i);
+    }
 }
 
 void LuvSceneTracker::computeTimeDependence() {
@@ -657,16 +675,12 @@ bool LuvSceneTracker::effectiveTransformDirty(const Node& node) const {
 // ---------------------------------------------------------------------------
 
 void LuvSceneTracker::writeNodeRecords(RecordWriter& w) const {
-    std::vector<const Node*> all;
-    all.reserve(nodes_.size());
-    for (const auto& [key, node] : nodes_) all.push_back(node.get());
-    std::sort(all.begin(), all.end(), [](const Node* a, const Node* b) {
-        return a->depth != b->depth ? a->depth < b->depth : a->id < b->id;
-    });
-    std::unordered_map<uint64_t, bool> dirtyById;  // effective transform dirtiness, parents first
-    for (const Node* n : all) {
-        auto parent = dirtyById.find(n->parentId);
-        dirtyById[n->id] = n->transformDirty || (parent != dirtyById.end() && parent->second);
+    const std::vector<Node*>& all = order_;
+    // Effective transform dirtiness, parents first: a node moves with its parent.
+    std::vector<char> dirty(all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Node* n = all[i];
+        dirty[i] = n->transformDirty || (n->parentIndex >= 0 && dirty[n->parentIndex]);
     }
 
     for (const Node* n : all) {
@@ -697,9 +711,10 @@ void LuvSceneTracker::writeNodeRecords(RecordWriter& w) const {
         }
     }
 
-    for (const Node* n : all) {
+    for (size_t i = 0; i < all.size(); ++i) {
+        const Node* n = all[i];
         if (n->kind != NodeKind::Transform) continue;
-        if (!fullSync_ && !n->upsert && !dirtyById[n->id]) continue;
+        if (!fullSync_ && !n->upsert && !dirty[i]) continue;
         auto* r = w.begin<TransformRecord>();
         if (r) {
             r->id = n->id;
@@ -985,13 +1000,17 @@ MSelectionList LuvSceneTracker::selectedStreamedShapes() const {
     MSelectionList active, out;
     MGlobal::getActiveSelectionList(active);
     if (active.isEmpty()) return out;
-    for (const auto& [key, node] : nodes_) {
-        if (node->kind != NodeKind::Mesh) continue;
-        for (MDagPath p = node->path; p.length() > 0; p.pop()) {
-            if (active.hasItem(p)) {
-                out.add(node->path);
-                break;
-            }
+    // From the selection down, not from every tracked mesh up: a selection
+    // is small next to a large scene, and this runs on every draw.
+    MItDag it(MItDag::kDepthFirst, MFn::kMesh);
+    for (unsigned i = 0; i < active.length(); ++i) {
+        MDagPath selected;
+        if (!active.getDagPath(i, selected)) continue;
+        for (it.reset(selected, MItDag::kDepthFirst, MFn::kMesh); !it.isDone(); it.next()) {
+            MDagPath mesh;
+            if (!it.getPath(mesh)) continue;
+            auto found = nodes_.find(Key{MObjectHandle(mesh.node()), mesh.instanceNumber()});
+            if (found != nodes_.end() && found->second->kind == NodeKind::Mesh) out.add(found->second->path);
         }
     }
     return out;

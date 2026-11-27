@@ -112,6 +112,38 @@ void FLuvMeshSceneProxy::UpdateFrame_RenderThread(FRHICommandListBase& RHICmdLis
 	}
 }
 
+void FLuvMeshSceneProxy::DrawStaticElements(FStaticPrimitiveDrawInterface* PDI)
+{
+	if (NumVertices == 0)
+	{
+		return;
+	}
+	for (int32 Index = 0; Index < Sections.Num(); ++Index)
+	{
+		const FSection& Section = Sections[Index];
+		if (Section.NumTriangles == 0 || !Section.Material)
+		{
+			continue;
+		}
+		FMeshBatch Mesh;
+		FMeshBatchElement& Element = Mesh.Elements[0];
+		Element.IndexBuffer = &IndexBuffer;
+		Element.FirstIndex = Section.FirstIndex;
+		Element.NumPrimitives = Section.NumTriangles;
+		Element.MinVertexIndex = 0;
+		Element.MaxVertexIndex = NumVertices - 1;
+		Mesh.VertexFactory = &VertexFactory;
+		Mesh.MaterialRenderProxy = Section.Material->GetRenderProxy();
+		Mesh.SegmentIndex = uint8(FMath::Min(Index, 255));
+		Mesh.MeshIdInPrimitive = uint16(Index);
+		Mesh.ReverseCulling = IsLocalToWorldDeterminantNegative();
+		Mesh.Type = PT_TriangleList;
+		Mesh.DepthPriorityGroup = SDPG_World;
+		Mesh.LODIndex = 0;
+		PDI->DrawMesh(Mesh, FLT_MAX);
+	}
+}
+
 void FLuvMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily,
 	uint32 VisibilityMap, FMeshElementCollector& Collector) const
 {
@@ -120,6 +152,10 @@ void FLuvMeshSceneProxy::GetDynamicMeshElements(const TArray<const FSceneView*>&
 		return;
 	}
 	const bool bWireframe = AllowDebugViewmodes() && ViewFamily.EngineShowFlags.Wireframe;
+	if (!bWireframe)
+	{
+		return;  // drawn through DrawStaticElements
+	}
 	FMaterialRenderProxy* WireframeProxy = nullptr;
 	if (bWireframe && GEngine && GEngine->WireframeMaterial)
 	{
@@ -176,7 +212,11 @@ FPrimitiveViewRelevance FLuvMeshSceneProxy::GetViewRelevance(const FSceneView* V
 	FPrimitiveViewRelevance Result;
 	Result.bDrawRelevance = IsShown(View);
 	Result.bShadowRelevance = IsShadowCast(View);
-	Result.bDynamicRelevance = true;
+	// Cached draw commands: the vertex buffers are rewritten in place, so a
+	// new pose needs no new commands. Wireframe goes through the dynamic path.
+	const bool bWireframeView = AllowDebugViewmodes() && View->Family && View->Family->EngineShowFlags.Wireframe;
+	Result.bStaticRelevance = !bWireframeView;
+	Result.bDynamicRelevance = !Result.bStaticRelevance;
 	Result.bRenderInMainPass = ShouldRenderInMainPass();
 	Result.bUsesLightingChannels = GetLightingChannelMask() != GetDefaultLightingChannelMask();
 	Result.bRenderCustomDepth = ShouldRenderCustomDepth();

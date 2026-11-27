@@ -75,6 +75,7 @@ public:
         protocol::NodeKind kind = protocol::NodeKind::Transform;
         MDagPath path;
         int depth = 0;               // DAG path length
+        int parentIndex = -1;        // parent's place in order_, -1 = root
         bool delivered = false;      // UE has heard of this node
         bool upsert = true;          // NodeUpsert pending
         bool transformDirty = true;  // own placement changed (descendants follow)
@@ -291,6 +292,9 @@ private:
     bool timeChangedThisDraw_ = false;
     uint64_t nextId_ = 1;
     std::unordered_map<Key, std::unique_ptr<Node>, KeyHash> nodes_;
+    // nodes_ parents first (by depth, then id), made again whenever the set
+    // changes, so a request does not sort the whole scene.
+    std::vector<Node*> order_;
     std::vector<std::pair<uint64_t, int>> removed_;  // id, depth
     std::vector<PreparedMesh> prepared_;
     std::unordered_map<uint64_t, Slot> slots_;  // slot id -> shading group

@@ -6,7 +6,10 @@
 #include <maya/MFnNumericAttribute.h>
 #include <maya/MFnStringData.h>
 #include <maya/MFnTypedAttribute.h>
-#include <maya/MItDependencyNodes.h>
+#include <maya/MObjectHandle.h>
+
+#include <algorithm>
+#include <vector>
 
 #include "LuvProtocol.h"
 
@@ -76,11 +79,25 @@ MStatus LuvSettingsNode::initialize() {
     return MS::kSuccess;
 }
 
+namespace {
+// Nodes of this type made so far. A deleted node stays in the list while it
+// can come back with undo (alive, not valid); a freed one is dropped.
+std::vector<MObjectHandle>& madeNodes() {
+    static std::vector<MObjectHandle> nodes;
+    return nodes;
+}
+}  // namespace
+
+void LuvSettingsNode::postConstructor() {
+    madeNodes().emplace_back(thisMObject());
+}
+
 MObject LuvSettingsNode::find() {
-    for (MItDependencyNodes it(MFn::kPluginDependNode); !it.isDone(); it.next()) {
-        MObject node = it.thisNode();
-        if (MFnDependencyNode(node).typeId() == kId) return node;
-    }
+    auto& nodes = madeNodes();
+    nodes.erase(std::remove_if(nodes.begin(), nodes.end(), [](const MObjectHandle& h) { return !h.isAlive(); }),
+                nodes.end());
+    for (const MObjectHandle& h : nodes)
+        if (h.isValid()) return h.object();
     return MObject();
 }
 

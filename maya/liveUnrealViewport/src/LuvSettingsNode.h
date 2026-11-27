@@ -28,8 +28,11 @@ public:
 
     static void* creator() { return new LuvSettingsNode(); }
     static MStatus initialize();
+    void postConstructor() override;
 
-    // The scene's settings node, or a null object.
+    // The scene's settings node, or a null object. Every node of this type
+    // is remembered when it is made, so finding it does not walk the scene
+    // (it is asked for several times per request).
     static MObject find();
     // The settings node, created when the scene has none.
     static MObject findOrCreate();

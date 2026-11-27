@@ -2,7 +2,9 @@
 //
 // One vertex factory and one index buffer for the whole mesh; each section
 // is a range of the index buffer with its own material. Drawn through the
-// dynamic path, since the vertices change every frame.
+// static path: the engine caches the draw commands, and a new pose only
+// rewrites the vertex buffers in place, so many meshes cost little per
+// frame. The wireframe view mode goes through the dynamic path.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -29,6 +31,7 @@ public:
 
 	// FPrimitiveSceneProxy
 	virtual SIZE_T GetTypeHash() const override;
+	virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override;
 	virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily,
 		uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
 	virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override;
