@@ -3,7 +3,7 @@ beyond its base color, next to what Maya's own viewport shows.
 
 Started by tools/run-e2e-check.ps1 -Script shader_look_check.py -Level /Game/LuvTests/L_MaterialTest
 (see analyze_shader_look.py). Four 100 cm planes seen from above:
-  texture    lambert with a 2 x 2 image file on its color (red, green, blue,
+  texture    lambert with a 64 x 64 image file on its color (red, green, blue,
              white quadrants); result.json lists the quadrant colour Maya's
              UVs put under four sample points
   overwrite  lambert red, vertex colors green, shown with material blend
@@ -36,18 +36,24 @@ UV1_MATERIAL = "/Game/LuvTests/Materials/M_LuvTestUv1.M_LuvTestUv1"
 X = {"texture": -300, "overwrite": -100, "multiply": 100, "uv1": 300}
 # Image rows from the top: red green / blue white.
 QUADRANTS = {(0, 1): "red", (1, 1): "green", (0, 0): "blue", (1, 0): "white"}  # (u > .5, v > .5)
+SIZE = 64  # image width and height in pixels
 OFFSETS = [(-25, -25), (25, -25), (-25, 25), (25, 25)]  # sample points around each centre (x, z)
 
 
-def write_png(path):
-    rows = [b"\x00" + bytes([255, 0, 0, 0, 255, 0]), b"\x00" + bytes([0, 0, 255, 255, 255, 255])]
+def write_png(path, size=SIZE):
+    # Large enough that texture filtering only blends a thin border between
+    # the quadrants, so each quadrant shows its own colour as in Maya.
+    half = size // 2
+    top = b"\x00" + bytes([255, 0, 0]) * half + bytes([0, 255, 0]) * half
+    bottom = b"\x00" + bytes([0, 0, 255]) * half + bytes([255, 255, 255]) * half
+    rows = [top] * half + [bottom] * half
 
     def chunk(kind, data):
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
     with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) +
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) +
                 chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b""))
 
 

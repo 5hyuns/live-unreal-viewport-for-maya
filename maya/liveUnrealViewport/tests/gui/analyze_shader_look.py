@@ -5,7 +5,8 @@ magenta, cyan, white, gray, dark), since lighting and UE's tone curve change
 the levels. Expected in UE's image; Maya's own image of the same panel is
 printed too and scored for the two vertex-color planes (Maya's blend is what
 UE has to match; its lighting of the texture plane differs):
-  texture    each point the quadrant colour Maya's UVs put there
+  texture    each point, and the points 15 px around it, the quadrant colour
+             Maya's UVs put there
   overwrite  green (the vertex colors in place of the red shader)
   multiply   red (yellow shader times magenta vertex colors)
   uv1        red at every point (UE only: Maya does not draw UE materials)
@@ -39,6 +40,13 @@ def patch(image, point):
     return tuple(float(c) for c in image[y - 6:y + 6, x - 6:x + 6].reshape(-1, 3).mean(axis=0))
 
 
+def spread(point, step=15):
+    # Points around a sample point, still inside its quadrant: a quadrant has
+    # one colour, not a blend of its neighbours.
+    x, y = point
+    return [(x, y), (x - step, y), (x + step, y), (x, y - step), (x, y + step)]
+
+
 def main(folder):
     result = json.load(open(os.path.join(folder, "result.json")))
     if not result.get("ok"):
@@ -59,6 +67,12 @@ def main(folder):
         got_ue = [name_of(patch(ue, p)) for p in points]
         line = "%-9s want %-28s UE %-28s" % (name, " ".join(expected[name]), " ".join(got_ue))
         ok &= got_ue == expected[name]
+        if name == "texture":
+            for point, want in zip(points, expected[name]):
+                around = [name_of(patch(ue, q)) for q in spread(point)]
+                if any(n != want for n in around):
+                    print("          UE quadrant around (%d %d) is not one colour: %s" % (point[0], point[1], " ".join(around)))
+                    ok = False
         if maya is not None and name != "uv1":
             got_maya = [name_of(patch(maya, p)) for p in points]
             line += " Maya %s" % " ".join(got_maya)
