@@ -39,6 +39,7 @@ void ULuvMeshComponent::SetTopology(FLuvMeshTopologyData&& InTopology)
 {
 	Topology = MoveTemp(InTopology);
 	Frame.Reset();
+	bDeforming = false;
 	Bounds = Topology.LocalBounds;
 	ProxyVertexCount = 0;
 	MarkRenderStateDirty();  // nothing is drawn until the first frame
@@ -60,13 +61,18 @@ bool ULuvMeshComponent::ApplyFrame(FLuvMeshFrameData&& InFrame)
 		Topology.Indices = InFrame.Indices;  // a rebuilt proxy uses the newest triangles
 	}
 
+	// Vertices that move on their own (not only with the transform) make the
+	// mesh a deforming one, drawn with per-vertex velocity from now on.
+	const bool bBecameDeforming = !bDeforming && Frame && Frame->Positions.Num() == InFrame.Positions.Num()
+		&& FMemory::Memcmp(Frame->Positions.GetData(), InFrame.Positions.GetData(), InFrame.Positions.Num() * sizeof(FVector3f)) != 0;
+	bDeforming |= bBecameDeforming;
 	const bool bBoundsChanged = !InFrame.LocalBounds.Equals(Bounds, 0.01f);
 	Bounds = InFrame.LocalBounds;
 	TSharedPtr<const FLuvMeshFrameData, ESPMode::ThreadSafe> Shared = MakeShared<FLuvMeshFrameData, ESPMode::ThreadSafe>(MoveTemp(InFrame));
 	Frame = Shared;
 
 	FLuvMeshSceneProxy* Proxy = static_cast<FLuvMeshSceneProxy*>(SceneProxy);
-	if (Proxy && ProxyVertexCount == Topology.NumVertices)
+	if (Proxy && ProxyVertexCount == Topology.NumVertices && Proxy->IsDeforming() == bDeforming)
 	{
 		ENQUEUE_RENDER_COMMAND(LuvMeshFrame)(
 			[Proxy, Shared](FRHICommandListImmediate& RHICmdList) { Proxy->UpdateFrame_RenderThread(RHICmdList, *Shared); });
@@ -232,9 +238,9 @@ FPrimitiveSceneProxy* ULuvMeshComponent::CreateSceneProxy()
 	}
 	ProxyVertexCount = Topology.NumVertices;
 	++RenderRebuildCount;
-	UE_LOG(LogLuvMesh, Log, TEXT("%s: render buffers created (%u vertices, %d indices, build %d)"), *GetName(),
-		Topology.NumVertices, Topology.Indices.Num(), RenderRebuildCount);
-	return new FLuvMeshSceneProxy(this, Topology, *Frame);
+	UE_LOG(LogLuvMesh, Log, TEXT("%s: render buffers created (%u vertices, %d indices, build %d%s)"), *GetName(),
+		Topology.NumVertices, Topology.Indices.Num(), RenderRebuildCount, bDeforming ? TEXT(", deforming") : TEXT(""));
+	return new FLuvMeshSceneProxy(this, Topology, *Frame, bDeforming);
 }
 
 FBoxSphereBounds ULuvMeshComponent::CalcBounds(const FTransform& LocalToWorld) const

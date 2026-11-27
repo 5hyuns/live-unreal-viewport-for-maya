@@ -16,7 +16,7 @@ public class LiveUnrealViewportRuntime : ModuleRules
 		string RepoRoot = Path.GetFullPath(Path.Combine(PluginDirectory, "..", "..", "..", ".."));
 		PublicIncludePaths.Add(Directory.Exists(Packaged) ? Packaged : Path.Combine(RepoRoot, "shared", "protocol"));
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "PhysicsCore", "RenderCore", "Renderer", "RHI" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "GeometryCache", "PhysicsCore", "RenderCore", "Renderer", "RHI" });
 		PrivateDependencyModuleNames.AddRange(new string[] { "Projects" });
 	}
 }

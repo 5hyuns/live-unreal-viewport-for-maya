@@ -4,6 +4,9 @@
 // A new topology rebuilds the render resources. A frame for the current
 // topology overwrites positions and tangents (and indices, when the
 // triangles changed) in place on the render thread, without reallocating.
+// The first frame whose vertices differ from the one before makes the mesh
+// a deforming one (render resources built once more, with velocity; see
+// FLuvMeshSceneProxy).
 //
 // Collision (Maya's luvCollision, off by default): the triangles are cooked
 // into a complex-as-simple body when the first frame of a topology arrives;
@@ -44,6 +47,10 @@ public:
 	// Material slot id of each section (one material element per section).
 	int32 GetNumSections() const { return Topology.Sections.Num(); }
 	uint64 GetSectionSlot(int32 Index) const;
+
+	// True once a frame moved the vertices themselves (a deformer, not only
+	// the transform): drawn with per-vertex velocity. A new topology clears it.
+	bool IsDeforming() const { return bDeforming; }
 
 	// How often the render resources were built from scratch (tests).
 	int32 GetRenderRebuildCount() const { return RenderRebuildCount; }
@@ -93,5 +100,6 @@ private:
 	TSharedPtr<const FLuvMeshFrameData, ESPMode::ThreadSafe> Frame;
 	FBox3f Bounds = FBox3f(ForceInit);
 	uint32 ProxyVertexCount = 0;
+	bool bDeforming = false;
 	int32 RenderRebuildCount = 0;
 };

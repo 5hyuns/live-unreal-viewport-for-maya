@@ -345,6 +345,42 @@ bool FLuvReplicaMeshTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvReplicaDeformingTest, "LiveUnrealViewport.Replica.Deforming", LUV_TEST_FLAGS)
+bool FLuvReplicaDeformingTest::RunTest(const FString& Parameters)
+{
+	FLuvSceneReplica Replica;
+	FLuvSceneReplica::FApplyResult Out;
+	FRequestBuilder().Node(1, 0, NodeKind::Transform, "q").Node(2, 1, NodeKind::Mesh, "qShape")
+		.QuadTopology(2, 0xA).QuadFrame(2, 0xA).ApplyTo(Replica, Out, kRequestFullSync);
+	ULuvMeshComponent* Mesh = Cast<ULuvMeshComponent>(Replica.FindComponent(2));
+	if (!TestNotNull(TEXT("mesh component"), Mesh))
+	{
+		Replica.Clear();
+		return false;
+	}
+	TestFalse(TEXT("first frame: rigid"), Mesh->IsDeforming());
+
+	// The same vertices again, with only the transform moving: still rigid.
+	FLuvSceneReplica::FApplyResult Same;
+	FRequestBuilder().Xform(1, FVector(10, 0, 0)).QuadFrame(2, 0xA).ApplyTo(Replica, Same);
+	TestFalse(TEXT("same vertices, moved transform: rigid"), Mesh->IsDeforming());
+
+	// Vertices that move on their own make it a deforming mesh, and it stays one.
+	FLuvSceneReplica::FApplyResult Moved;
+	FRequestBuilder().QuadFrame(2, 0xA, 4, 3.0f).ApplyTo(Replica, Moved);
+	TestTrue(TEXT("moved vertices: deforming"), Mesh->IsDeforming());
+	FLuvSceneReplica::FApplyResult Still;
+	FRequestBuilder().QuadFrame(2, 0xA, 4, 3.0f).ApplyTo(Replica, Still);
+	TestTrue(TEXT("stops moving: still deforming"), Mesh->IsDeforming());
+
+	// A new topology starts rigid again.
+	FLuvSceneReplica::FApplyResult NewTopology;
+	FRequestBuilder().QuadTopology(2, 0xB).QuadFrame(2, 0xB).ApplyTo(Replica, NewTopology);
+	TestFalse(TEXT("new topology: rigid"), Mesh->IsDeforming());
+	Replica.Clear();
+	return true;
+}
+
 namespace
 {
 bool BaseColorOf(UMaterialInterface* Material, FLinearColor& Out)

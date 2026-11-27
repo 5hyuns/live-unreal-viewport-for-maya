@@ -111,6 +111,7 @@ def normal_tilt_material():
     edit = unreal.MaterialEditingLibrary
     mat = tools.create_asset("M_LuvTestNormalTilt", "/Game/LuvTests/Materials", unreal.Material,
                              unreal.MaterialFactoryNew())
+    mat.set_editor_property("used_with_geometry_cache", True)
     base = edit.create_material_expression(mat, unreal.MaterialExpressionConstant3Vector, -500, -200)
     base.set_editor_property("constant", unreal.LinearColor(0.5, 0.5, 0.5, 1.0))
     edit.connect_material_property(base, "", unreal.MaterialProperty.MP_BASE_COLOR)

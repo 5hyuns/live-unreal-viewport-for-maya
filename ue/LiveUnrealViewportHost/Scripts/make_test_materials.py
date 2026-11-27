@@ -26,7 +26,10 @@ def new_material(name):
     path = FOLDER + "/" + name
     if unreal.EditorAssetLibrary.does_asset_exist(path):
         unreal.EditorAssetLibrary.delete_asset(path)
-    return path, tools.create_asset(name, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+    material = tools.create_asset(name, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+    # Deforming meshes draw through the geometry cache vertex factory.
+    material.set_editor_property("used_with_geometry_cache", True)
+    return path, material
 
 
 def save(path, material):

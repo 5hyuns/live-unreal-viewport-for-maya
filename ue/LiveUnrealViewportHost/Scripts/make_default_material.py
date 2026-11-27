@@ -26,6 +26,8 @@ if unreal.EditorAssetLibrary.does_asset_exist(PATH):
 
 tools = unreal.AssetToolsHelpers.get_asset_tools()
 material = tools.create_asset(NAME, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
+# Deforming meshes draw through the geometry cache vertex factory.
+material.set_editor_property("used_with_geometry_cache", True)
 edit = unreal.MaterialEditingLibrary
 
 def node(cls, x, y, **props):
