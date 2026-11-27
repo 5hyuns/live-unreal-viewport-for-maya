@@ -10,6 +10,9 @@
 #include <maya/MMatrix.h>
 #include <maya/MTime.h>
 
+#include <set>
+#include <string>
+
 namespace luv {
 
 using namespace protocol;
@@ -21,6 +24,22 @@ constexpr double kInchToMm = 25.4;
 void copyMatrix(const MMatrix& in, Matrix44d& out) {
     for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c) out.m[r][c] = in(r, c);
+}
+
+// Maya's default focus distance is 5 cm: a camera with depth of field turned
+// on and that distance left as it is shows everything farther away blurred.
+// Warned once per camera.
+void warnDefaultFocus(const MDagPath& cameraPath, const MFnCamera& camera) {
+    static std::set<std::string> warned;
+    if (!camera.isDepthOfField() || camera.focusDistance() > 5.0 + 1e-6) return;
+    const std::string name = cameraPath.partialPathName().asUTF8();
+    if (!warned.insert(name).second) return;
+    MString text;
+    text.setUTF8(("Live Unreal Viewport: " + name +
+                  " has depth of field on with a focus distance of 5 cm (Maya's default), so UE blurs everything "
+                  "farther away. Set the camera's Focus Distance to the distance of what should be sharp.")
+                     .c_str());
+    MGlobal::displayWarning(text);
 }
 
 }  // namespace
@@ -85,6 +104,7 @@ bool writeViewRecords(RecordWriter& w, const MHWRender::MFrameContext& frame, co
             c->focusDistance = camera.focusDistance();
             c->flags = camera.isDepthOfField() ? uint32_t(kCameraDepthOfField) : 0u;
             w.end(c);
+            warnDefaultFocus(cameraPath, camera);
         } else {
             w.end<CameraPropsRecord>(nullptr);
         }

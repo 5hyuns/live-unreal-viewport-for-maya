@@ -245,7 +245,8 @@ $projects = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Unreal Proj
 $copies = @(Get-ChildItem $projects -Directory -ErrorAction SilentlyContinue |
   ForEach-Object { Join-Path $_.FullName 'Plugins\LiveUnrealViewport' } | Where-Object { Test-Path $_ })
 $done = "$ProductName $version is installed.`n`nStart Unreal Editor $UeVersion with your project and Maya $MayaVersion, " +
-  "then use the Live Unreal menu in Maya: Connect to UE, Show UE in This Panel.`n`nUser guide: $InstallDir\user-guide.md"
+  "then in Maya open Live Unreal > Live Panel, choose the editor and the viewport, and press Start Live.`n`n" +
+  "User guide: Live Unreal > Help in Maya, or $InstallDir\user-guide.md"
 if ($copies) {
   $done += "`n`nThese projects carry their own copy of the plugin, which is used instead of the installed one. " +
     "Delete it there to use the installed version:`n" + ($copies -join "`n")

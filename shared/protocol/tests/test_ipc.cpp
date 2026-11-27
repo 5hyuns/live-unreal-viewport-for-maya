@@ -365,3 +365,32 @@ TEST_CASE("ipc: the server drops a client that disconnects cleanly") {
     REQUIRE(next.connect(sfx) == ipc::ConnectResult::Ok);
     CHECK(next.tryAcquireSend(0));
 }
+
+TEST_CASE("ipc: an editor of another protocol version is found and named") {
+    // This test process stands in for the editor: its executable name is
+    // the prefix, and a control block under another major version is the
+    // session an older or newer plugin would have made.
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring name(exe);
+    name = name.substr(name.find_last_of(L"\\/") + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+
+    std::wstring sfx = tools::uniqueSuffix(L"Other");
+    auto find = [&] {
+        for (const ipc::UnservedEditor& e : ipc::listUnservedEditors(sfx, name)) {
+            if (e.pid == ipc::currentPid()) return e;
+        }
+        return ipc::UnservedEditor{};
+    };
+    CHECK(find().pid == ipc::currentPid());  // no session: the plugin is not loaded
+    CHECK(find().versionMajor == 0);
+    {
+        ipc::Mapping other;
+        REQUIRE(other.create(ipc::Names(sfx, ipc::currentPid(), kVersionMajor + 1).control(), sizeof(ControlBlock)));
+        CHECK(find().versionMajor == kVersionMajor + 1);
+    }
+    ipc::ServerSession server;  // a session of this version: served, not listed
+    REQUIRE(server.start(sfx));
+    CHECK(find().pid == 0);
+}

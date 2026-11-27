@@ -32,6 +32,7 @@ namespace {
 const char* kConnect[] = {"-c", "-connect"};
 const char* kEditor[] = {"-ed", "-editor"};
 const char* kListEditors[] = {"-le", "-listEditors"};
+const char* kLastError[] = {"-ler", "-lastError"};
 const char* kDisconnect[] = {"-dc", "-disconnect"};
 const char* kStatus[] = {"-st", "-status"};
 const char* kVerbose[] = {"-vb", "-verbose"};
@@ -58,6 +59,9 @@ const char* kDebugSend[] = {"-dsd", "-debugSend"};
 const char* kDebugSaveFrame[] = {"-dsf", "-debugSaveFrame"};
 const char* kDebugUeLog[] = {"-dul", "-debugUeLog"};
 const char* kDebugDrawLog[] = {"-ddl", "-debugDrawLog"};
+
+// Why the last -connect failed ("" after a connect that worked).
+std::string lastConnectError;
 
 MString statusString() { return LuvConnection::get().isConnected() ? "connected" : "disconnected"; }
 
@@ -261,6 +265,7 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kConnect[0], kConnect[1]);
     syntax.addFlag(kEditor[0], kEditor[1], MSyntax::kString);
     syntax.addFlag(kListEditors[0], kListEditors[1]);
+    syntax.addFlag(kLastError[0], kLastError[1]);
     syntax.addFlag(kDisconnect[0], kDisconnect[1]);
     syntax.addFlag(kStatus[0], kStatus[1]);
     syntax.addFlag(kVerbose[0], kVerbose[1]);
@@ -302,6 +307,12 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         setResult(editorList());
         return MS::kSuccess;
     }
+    if (db.isFlagSet(kLastError[0])) {
+        MString text;
+        text.setUTF8(lastConnectError.c_str());
+        setResult(text);
+        return MS::kSuccess;
+    }
     if (db.isFlagSet(kConnect[0])) {
         uint32_t pid = 0;
         std::string error;
@@ -320,6 +331,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
             if (!tracker.active()) tracker.start();
             tracker.queueCommand(protocol::CommandKind::ListMaterials, 0, "");
         }
+        lastConnectError = error;
         if (!error.empty()) MGlobal::displayWarning(MString("Live Unreal Viewport: ") + error.c_str());
         setResult(statusString());
         return MS::kSuccess;

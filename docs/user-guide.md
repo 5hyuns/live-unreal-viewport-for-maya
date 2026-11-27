@@ -30,7 +30,7 @@ Start Maya: the **Live Unreal** menu appears in the main menu bar. The UE plugin
 1. Open your UE project and the level you want to see (or let Maya choose it, see §6).
 2. In Maya: *Live Unreal > Live Panel...*.
 3. In the panel, choose the **Unreal Editor** (project name and process id; *Refresh* lists editors started after the panel opened) and the **Maya viewport** (by camera and panel name, the one with focus first).
-4. Press **Start Live**.
+4. Press **Start Live**. When it cannot connect, the line under the button says why and what to do: no editor running, an editor without the plugin loaded, or an editor whose plugin is another version (for example an older copy in the project's `Plugins/` folder). Editors started or closed while the panel is open appear in the list by themselves.
 
 The viewport now shows UE's render from Maya's camera. **Stop Live** puts every viewport that shows UE back to Viewport 2.0 and disconnects. While live, the editor and viewport choices are locked; the badge at the top reads LIVE, CONNECTED or OFFLINE, and the line under the button tells the connected project and UE's frame rate while UE renders.
 
@@ -40,13 +40,13 @@ Below the button the panel has three folding sections, all scene settings of §9
 - **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
 - **Scene:** Maya lights on or off, light intensity scale, the UE level with *Open*.
 
-The *Live Unreal* menu holds the *Live Panel* and the tools the panel does not cover (§5, §6, §8). The same steps from a script: `liveUnrealViewport -connect`, then set a panel's renderer: `modelEditor -e -rendererOverrideName liveUnrealViewportOverride <panel>`.
+The *Live Unreal* menu holds the *Live Panel*, the tools the panel does not cover (§5, §6, §8) and *Help*, which opens this guide. The same steps from a script: `liveUnrealViewport -connect`, then set a panel's renderer: `modelEditor -e -rendererOverrideName liveUnrealViewportOverride <panel>`.
 
 A line at the top of the viewport tells the connection state and timings. Polygon meshes are drawn by UE (with UE materials and lighting); curves, locators, manipulators and other Maya-only items are drawn by Maya over the UE image, hidden where UE geometry is in front.
 
 **One panel at a time.** UE renders one view, so only one Maya panel shows it: the first panel set to the override that draws. Other panels set to the override draw Maya's own view, with a line naming the panel that shows UE (and a warning once). That panel gives the role up when it is closed, hidden behind another panel or set to another renderer; a playblast always takes it for its own panel.
 
-Disconnecting (*Stop Live*, or `liveUnrealViewport -disconnect`) leaves UE running and restores its editor settings. `liveUnrealViewport -status` returns the connection state; add `-verbose` for the scene settings and timing counters, and the editor (`editor=<process id> project=<name>`).
+Disconnecting (*Stop Live*, or `liveUnrealViewport -disconnect`) leaves UE running and restores its editor settings. `liveUnrealViewport -status` returns the connection state, `-lastError` why the last `-connect` failed (empty after one that worked); add `-verbose` for the scene settings and timing counters, and the editor (`editor=<process id> project=<name>`).
 
 **Several UE editors.** Each running UE editor with the plugin can serve one Maya, so two Maya sessions can work with two editors side by side. The Live Panel lists them all (project name and process id); choose one before *Start Live*. From a script, `liveUnrealViewport -listEditors` returns one entry per editor: process id, project name, project file and the process id of the Maya connected to it (0 = free), separated by tabs. `liveUnrealViewport -connect -editor MyGame` connects to the editor with that project (a process id or a .uproject path works too); without `-editor` and with several free editors, `-connect` does not guess and warns with the list. Connecting to another editor while connected switches to it (the current connection stays when the other editor is in use). The UE editor shows its process id in the Live Unreal Viewport status tab and in its log ("Session ready ... process id N").
 
@@ -85,6 +85,7 @@ Each Maya shading group can point at a UE material asset, with parameter values 
 ## 6. Level, camera and scene
 
 - **Level:** `liveUnrealViewport -loadLevel /Game/Maps/MyLevel` asks UE to open that level and stores it on the scene settings node, so the scene opens the same level when it connects again.
+- **Depth of field:** the Maya camera's *Depth of Field*, *F Stop* and *Focus Distance* (Attribute Editor > camera shape > Depth of Field) drive UE's depth of field with the camera's focal length and film back. Maya's default focus distance is 5 cm, which blurs everything farther away; Maya warns once per camera when depth of field is on with that distance.
 - **Camera:** *Pull UE Camera to This Panel's Camera* (`-pullCamera <camera>`) copies UE's active camera (position, rotation, field of view) onto the Maya camera.
 - **Full resend:** `liveUnrealViewport -fullSync` sends the whole scene again (normally done on connect and when a scene is opened).
 
@@ -138,9 +139,9 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 
 ## 11. Troubleshooting
 
-- **"UE not connected":** UE is not running, the project does not have the plugin, or the plugin is disabled. Start UE with the project, then press *Start Live* again.
+- **"No Unreal Editor is running" / "the Live Unreal Viewport plugin is not loaded in it":** start UE 5.4 with the project, or enable the plugin in *Edit > Plugins* and restart the editor, then press *Start Live* again.
+- **"a Live Unreal Viewport plugin of another version":** the Maya and UE parts come from different packages. Run the installer again; a project with its own copy in `Plugins/` uses that copy, so remove or update it.
 - **"Several Unreal Editors are running":** more than one editor is free; pick one in the dialog, or use `-editor`. **"Another Maya session is already connected to that Unreal Editor":** each editor serves one Maya; disconnect the other Maya or connect to another editor.
-- **Maya does not find an editor that is running:** the Maya and UE plugins must come from the same package; plugins of different protocol versions do not see each other.
 - **"waiting for the first UE frame":** UE is still loading the level or compiling shaders (the first connection in a session can take a while).
 - **UE busy (shader compiling, level loading):** the panel keeps the last image until UE answers.
 - **"UE not responding: playblast frames show the last UE image":** UE stalled for more than 2 s during a playblast; the movie used the last UE image for those frames. The warning clears when UE answers again.

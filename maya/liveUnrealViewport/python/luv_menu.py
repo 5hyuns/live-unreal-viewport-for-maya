@@ -138,6 +138,46 @@ def material_window():
     return luv_materials.show()
 
 
+def guide_path():
+    """The user guide: in the installed module (next to scripts/), or in the
+    source tree when the scripts run from it. None when neither exists."""
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "..", "user-guide.md"),
+                 os.path.join(here, "..", "..", "..", "docs", "user-guide.md")):
+        if os.path.isfile(path):
+            return os.path.normpath(path)
+    return None
+
+
+_guide_window = []
+
+
+def show_help():
+    """Shows the user guide in a Maya window; returns its path."""
+    path = guide_path()
+    if not path:
+        cmds.warning("Live Unreal Viewport: the user guide was not found next to the plug-in")
+        return None
+    from PySide6 import QtCore, QtWidgets
+    import maya.OpenMayaUI as omui
+    from shiboken6 import wrapInstance
+    if not _guide_window:
+        parent = wrapInstance(int(omui.MQtUtil.mainWindow()), QtWidgets.QWidget)
+        browser = QtWidgets.QTextBrowser(parent)
+        browser.setWindowFlags(QtCore.Qt.Window)
+        browser.setWindowTitle("Live Unreal Viewport - User Guide")
+        browser.setOpenExternalLinks(True)
+        browser.resize(760, 820)
+        _guide_window.append(browser)
+    browser = _guide_window[0]
+    with open(path, encoding="utf-8") as f:
+        browser.setMarkdown(f.read())
+    browser.show()
+    browser.raise_()
+    return path
+
+
 # The menu holds the Live Panel and the tools the panel does not cover.
 # Connecting, choosing the viewport and the scene options live in the panel;
 # the functions above stay for scripts.
@@ -153,6 +193,8 @@ ITEMS = [
     ("Collision Off for Selection", lambda: set_mesh_flag("luvCollision", False)),
     ("Maya Only On for Selection", lambda: set_mesh_flag("luvMayaOnly", True)),
     ("Maya Only Off for Selection", lambda: set_mesh_flag("luvMayaOnly", False)),
+    None,
+    ("Help", show_help),
 ]
 
 

@@ -1,7 +1,7 @@
 # Builds the whole package into dist/:
 #   dist/maya/                 Maya module (Release plug-in, shaders, scripts)
 #   dist/ue/LiveUnrealViewport UE plugin for UE 5.4 / Win64
-#   dist/user-guide.md, dist/THIRD_PARTY_NOTICES.txt
+#   dist/user-guide.md (also in the Maya module, for Help), dist/THIRD_PARTY_NOTICES.txt
 #   tools/package.ps1 [-UnrealLocation 'C:\Program Files\Epic Games\UE_5.4'] [-WithPdb] [-SkipUe]
 # -WithPdb keeps the debug symbols; -SkipUe keeps the UE plugin already in
 # dist/ue. Ends with tools/check-dist.py. Output stays on this machine; it is
@@ -40,6 +40,8 @@ if (-not $WithPdb) { Get-ChildItem -Recurse -File $dist -Filter '*.pdb' | Remove
 
 "== guide and notices"
 Copy-Item (Join-Path $repo 'docs\user-guide.md') $dist
+# The Maya menu's Help opens the copy inside the module.
+Copy-Item (Join-Path $repo 'docs\user-guide.md') (Join-Path $dist 'maya\LiveUnrealViewport')
 $notices = @(
   'Third-party software in this package',
   '',

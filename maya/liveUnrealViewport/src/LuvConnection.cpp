@@ -39,7 +39,33 @@ const char* describe(ipc::ConnectResult r) {
     }
 }
 
+// Why no editor serves Maya, with what to do about it: an editor whose
+// plugin is another version is invisible to listServers(), and an editor
+// without the plugin has no session at all.
+std::string noEditorReason(const std::wstring& suffix) {
+    const std::vector<ipc::UnservedEditor> unserved = ipc::listUnservedEditors(suffix);
+    for (const ipc::UnservedEditor& e : unserved) {
+        if (e.versionMajor != 0) {
+            return "The Unreal Editor (pid " + std::to_string(e.pid) +
+                   ") has a Live Unreal Viewport plugin of another version (protocol " +
+                   std::to_string(e.versionMajor) + ", this Maya plug-in uses " +
+                   std::to_string(protocol::kVersionMajor) +
+                   "). Install both parts from the same installer; a project with its own copy of the plugin in "
+                   "its Plugins folder uses that copy.";
+        }
+    }
+    if (!unserved.empty()) {
+        return "An Unreal Editor is running (pid " + std::to_string(unserved.front().pid) +
+               ") but the Live Unreal Viewport plugin is not loaded in it. Enable it in Edit > Plugins, "
+               "restart the editor, then press Start Live again.";
+    }
+    return "No Unreal Editor is running. Start Unreal Editor 5.4 with your project, wait until the level is open, "
+           "then press Start Live again.";
+}
+
 }  // namespace
+
+std::string LuvConnection::whyNoEditor() { return noEditorReason(suffixFromEnvironment()); }
 
 LuvConnection& LuvConnection::get() {
     static LuvConnection instance;
@@ -72,6 +98,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
         text.pop_back();
         return text;
     }
+    if (r == ipc::ConnectResult::NoServer && ipc::listServers(suffix).empty()) return noEditorReason(suffix);
     if (r != ipc::ConnectResult::Ok) return describe(r);
 
     client_ = std::move(client);

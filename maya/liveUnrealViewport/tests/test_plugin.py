@@ -101,6 +101,17 @@ class Connection(unittest.TestCase):
 
     def test_connect_without_server_warns(self):
         self.assertEqual(cmds.liveUnrealViewport(connect=True), "disconnected")
+        # The reason says what to do (which one depends on the editors
+        # running on this machine, none of which serves the test suffix).
+        reason = cmds.liveUnrealViewport(lastError=True)
+        self.assertTrue("Unreal Editor" in reason and "Start Live" in reason or "another version" in reason, reason)
+
+    def test_last_error_clears_after_a_connect(self):
+        cmds.liveUnrealViewport(connect=True)
+        self.assertNotEqual(cmds.liveUnrealViewport(lastError=True), "")
+        self.start_fake_ue()
+        self.assertTrue(self.connect_with_retry())
+        self.assertEqual(cmds.liveUnrealViewport(lastError=True), "")
 
     def test_connect_status_disconnect(self):
         self.start_fake_ue()

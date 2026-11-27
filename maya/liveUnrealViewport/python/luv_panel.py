@@ -119,16 +119,22 @@ class LiveModel(object):
             if editor_pid is None:
                 found = self.editors()
                 if not found:
-                    raise RuntimeError("No Unreal Editor with the Live Unreal Viewport plug-in is running.")
+                    cmds.liveUnrealViewport(connect=True)  # finds none, and says why
+                    raise RuntimeError(self.last_error() or "No Unreal Editor serves Maya.")
                 free = [e for e in found if not e["mayaPid"]]
                 if len(free) != 1:
                     raise RuntimeError("Choose the Unreal Editor to connect to.")
                 editor_pid = free[0]["pid"]
             result = cmds.liveUnrealViewport(connect=True, editor=str(editor_pid))
             if result != "connected":
-                raise RuntimeError(str(result))
+                raise RuntimeError(self.last_error() or str(result))
         luv_menu.use_in_panel(panel, on=True)
         return panel
+
+    @staticmethod
+    def last_error():
+        """Why the last connect failed, with what to do ("" when it worked)."""
+        return cmds.liveUnrealViewport(lastError=True) or ""
 
     def stop(self):
         """Puts every panel showing UE back to Viewport 2.0 and disconnects."""
@@ -293,6 +299,7 @@ def _window_class():
             self.model = LiveModel()
             self._loading = False
             self._jobs = []
+            self._error = ""  # why Start Live failed, shown until it works
 
             # --- header: title and state ---
             title = QtWidgets.QLabel("Live Unreal Viewport")
@@ -537,6 +544,14 @@ def _window_class():
             self.update_state()
 
         def update_state(self):
+            # Editors started or closed while the panel is open appear
+            # without pressing Refresh.
+            if not self.model.is_live():
+                listed = [self.editor.itemData(i) for i in range(self.editor.count())]
+                running = [e["pid"] for e in self.model.editors()] or [None]
+                if listed != running:
+                    self.refresh()
+                    return
             live = self.model.is_live()
             connected = live or self.model.connected()
             self.live.setText("Stop Live" if live else "Start Live")
@@ -548,7 +563,9 @@ def _window_class():
             self.pill.setStyleSheet(color)
             self.editor.setEnabled(not live)
             self.viewport.setEnabled(not live)
-            self.status.setText(self.model.status_text())
+            if connected:
+                self._error = ""
+            self.status.setText(self._error or self.model.status_text())
 
         def _show_exposure(self, auto):
             for widget in (self.compensation_row, self.compensation_label):
@@ -564,8 +581,8 @@ def _window_class():
                 else:
                     self.model.start(self.editor.currentData(), self.viewport.currentData())
             except RuntimeError as e:
+                self._error = str(e).strip()
                 self.update_state()
-                self.status.setText(str(e).strip())
                 return
             self.refresh()
 

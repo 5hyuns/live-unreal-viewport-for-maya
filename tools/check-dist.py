@@ -15,6 +15,7 @@ REQUIRED = [
     "user-guide.md",
     "THIRD_PARTY_NOTICES.txt",
     "maya/LiveUnrealViewport.mod",
+    "maya/LiveUnrealViewport/user-guide.md",
     "maya/LiveUnrealViewport/plug-ins/liveUnrealViewport.mll",
     "maya/LiveUnrealViewport/plug-ins/shaders/luvComposite.fx",
     "maya/LiveUnrealViewport/plug-ins/shaders/luvComposite.ogsfx",

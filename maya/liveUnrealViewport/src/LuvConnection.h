@@ -28,6 +28,9 @@ public:
 
     // The editors serving Maya now (the suffix of the tests applies).
     static std::vector<ipc::ServerInfo> editors();
+    // Why no editor serves Maya and what to do (another plugin version, the
+    // plugin not loaded, no editor running).
+    static std::string whyNoEditor();
     void disconnect();
 
     // True while connected and UE is alive.

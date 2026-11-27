@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <cwctype>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -165,8 +166,8 @@ private:
 struct Names {
     std::wstring prefix;
 
-    explicit Names(const std::wstring& suffix = {}, u32 uePid = 0)
-        : prefix(L"Local\\LiveUnrealViewport" + suffix + L"." + std::to_wstring(kVersionMajor) + L"." +
+    explicit Names(const std::wstring& suffix = {}, u32 uePid = 0, u16 versionMajor = kVersionMajor)
+        : prefix(L"Local\\LiveUnrealViewport" + suffix + L"." + std::to_wstring(versionMajor) + L"." +
                  std::to_wstring(uePid) + L".") {}
 
     std::wstring control() const { return prefix + L"Control"; }
@@ -305,6 +306,49 @@ inline std::vector<ServerInfo> listServers(const std::wstring& suffix = {}) {
     }
     std::sort(servers.begin(), servers.end(), [](const ServerInfo& a, const ServerInfo& b) { return a.pid < b.pid; });
     return servers;
+}
+
+// A running Unreal Editor that listServers() does not list: either its
+// plugin speaks another protocol major version (its session names carry
+// that version), or it has no session at all (versionMajor 0: the plugin
+// is not loaded in it). Used to tell the user why no editor was found.
+// Processes whose executable name starts with exePrefix (lower case) count
+// as editors.
+struct UnservedEditor {
+    u32 pid = 0;
+    u16 versionMajor = 0;  // 0 = no session under any version
+};
+
+inline std::vector<UnservedEditor> listUnservedEditors(const std::wstring& suffix = {},
+                                                       const std::wstring& exePrefix = L"unrealeditor",
+                                                       u16 highestMajor = 16) {
+    std::vector<UnservedEditor> editors;
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snapshot) return editors;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof entry;
+    for (BOOL more = Process32FirstW(snapshot.get(), &entry); more; more = Process32NextW(snapshot.get(), &entry)) {
+        std::wstring exe(entry.szExeFile);
+        std::transform(exe.begin(), exe.end(), exe.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
+        if (exe.rfind(exePrefix, 0) != 0) continue;
+        const u32 pid = entry.th32ProcessID;
+        UnservedEditor found{pid, 0};
+        bool served = false;
+        for (u16 major = 1; major <= highestMajor && !served && found.versionMajor == 0; ++major) {
+            HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, Names(suffix, pid, major).control().c_str());
+            if (!h) continue;
+            CloseHandle(h);
+            if (major == kVersionMajor) {
+                served = true;
+            } else {
+                found.versionMajor = major;
+            }
+        }
+        if (!served) editors.push_back(found);
+    }
+    std::sort(editors.begin(), editors.end(),
+              [](const UnservedEditor& a, const UnservedEditor& b) { return a.pid < b.pid; });
+    return editors;
 }
 
 // ---------------------------------------------------------------------------
