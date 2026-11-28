@@ -5,6 +5,7 @@
 #include <maya/MGlobal.h>
 #include <maya/MItDag.h>
 #include <maya/MObjectHandle.h>
+#include <maya/MPlug.h>
 
 #include <cctype>
 #include <cstring>
@@ -38,15 +39,32 @@ const char* categoryOf(const MObject& node) {
     return nullptr;
 }
 
+const char* unshadedMeshReason(const MDagPath& path) {
+    if (path.isTemplated()) return "template";
+    const char* reason = nullptr;
+    // Drawing overrides and the template flag of a parent apply to the
+    // shapes below it.
+    for (MDagPath p = path; p.length() > 0; p.pop()) {
+        MFnDependencyNode fn(p.node());
+        if (fn.findPlug("template", true).asBool()) return "template";
+        if (!fn.findPlug("overrideEnabled", true).asBool()) continue;
+        if (fn.findPlug("overrideDisplayType", true).asInt() == 1) return "template";
+        if (!fn.findPlug("overrideShading", true).asBool()) reason = "wireframe";
+    }
+    return reason;
+}
+
 std::vector<Item> collect(const std::function<void(const MDagPath&)>& candidate) {
     std::vector<Item> items;
     std::unordered_map<unsigned, std::vector<std::pair<MObjectHandle, bool>>> seen;  // hash -> node, listed
     for (MItDag it(MItDag::kDepthFirst); !it.isDone(); it.next()) {
         MObject node = it.currentItem();
-        const char* category = categoryOf(node);
-        if (!category) continue;
         MDagPath path;
         it.getPath(path);
+        const char* category = categoryOf(node);
+        if (!category && node.hasFn(MFn::kMesh) && !MFnDagNode(path).isIntermediateObject() && path.isVisible())
+            category = unshadedMeshReason(path);
+        if (!category) continue;
         if (candidate) candidate(path);
         auto& bucket = seen[MObjectHandle(node).hashCode()];
         std::pair<MObjectHandle, bool>* entry = nullptr;

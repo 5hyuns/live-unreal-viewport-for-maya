@@ -152,6 +152,63 @@ class Tracker(unittest.TestCase):
                 r = request()
                 self.assertEqual(r.removes, [m, t])  # the transform has no other shape
 
+    def test_unshaded_meshes_leave_ue_and_come_back(self):
+        """Templated meshes and meshes whose drawing override turns shading
+        off are not sent; undoing the setting sends them again at once."""
+        def template_attr(transform, shape, on):
+            cmds.setAttr(transform + ".template", on)
+
+        def parent_template(transform, shape, on):
+            group = cmds.listRelatives(transform, parent=True, fullPath=True)[0]
+            cmds.setAttr(group + ".template", on)
+
+        def override_template(transform, shape, on):
+            cmds.setAttr(shape + ".overrideEnabled", True)
+            cmds.setAttr(shape + ".overrideDisplayType", 1 if on else 0)
+
+        def override_shading(transform, shape, on):
+            cmds.setAttr(shape + ".overrideEnabled", True)
+            cmds.setAttr(shape + ".overrideShading", not on)
+
+        def parent_shading(transform, shape, on):
+            group = cmds.listRelatives(transform, parent=True, fullPath=True)[0]
+            cmds.setAttr(group + ".overrideEnabled", True)
+            cmds.setAttr(group + ".overrideShading", not on)
+
+        def layer_template(transform, shape, on):
+            layer = cmds.ls("cageLayer") or [cmds.createDisplayLayer(transform, name="cageLayer", noRecurse=True)]
+            cmds.setAttr(layer[0] + ".displayType", 1 if on else 0)
+
+        def layer_shading(transform, shape, on):
+            layer = cmds.ls("cageLayer") or [cmds.createDisplayLayer(transform, name="cageLayer", noRecurse=True)]
+            cmds.setAttr(layer[0] + ".shading", not on)
+
+        for change in (template_attr, parent_template, override_template, override_shading, parent_shading,
+                       layer_template, layer_shading):
+            with self.subTest(change=change.__name__):
+                cmds.file(new=True, force=True)
+                transform, shape = self.cube()
+                transform = cmds.group(transform, name="grp")
+                transform = cmds.ls(transform + "|box", long=True)[0]
+                shape = cmds.listRelatives(transform, shapes=True, fullPath=True)[0]
+                first = request()
+                t, m = first.id_of("box"), first.id_of("boxShape")
+                change(transform, shape, True)
+                r = request()
+                self.assertEqual(r.removes[:2], [m, t])  # the empty group goes too
+                change(transform, shape, False)
+                back = request()
+                self.assertIn("boxShape", [u[2] for u in back.upserts.values()])
+
+    def test_reference_display_type_is_still_sent(self):
+        """Display type Reference draws shaded (only not selectable)."""
+        transform, _ = self.cube()
+        request()
+        layer = cmds.createDisplayLayer(transform, name="geoLayer", noRecurse=True)
+        cmds.setAttr(layer + ".displayType", 2)
+        r = request()
+        self.assertEqual(r.removes, [])
+
     def test_shown_again_comes_back(self):
         _, shape = self.cube()
         request()

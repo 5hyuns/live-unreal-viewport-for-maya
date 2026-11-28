@@ -410,13 +410,16 @@ void LuvSceneTracker::onSceneReset(void* clientData) {
 }
 
 bool LuvSceneTracker::isStructuralPlug(const MPlug& plug) {
-    static MObject attrs[6];
+    // Visibility, and what makes Maya draw a mesh unshaded (not sent, see
+    // notSent::unshadedMeshReason).
+    static MObject attrs[9];
     static bool cached = false;
     if (!cached) {
         MNodeClass dag("dagNode");
-        const char* names[6] = {"visibility",      "lodVisibility",      "intermediateObject",
-                                "overrideEnabled", "overrideVisibility", "drawOverride"};
-        for (int i = 0; i < 6; ++i) attrs[i] = dag.attribute(names[i]);
+        const char* names[9] = {"visibility",      "lodVisibility",      "intermediateObject",
+                                "overrideEnabled", "overrideVisibility", "drawOverride",
+                                "template",        "overrideDisplayType", "overrideShading"};
+        for (int i = 0; i < 9; ++i) attrs[i] = dag.attribute(names[i]);
         cached = true;
     }
     const MObject attr = plug.attribute();
@@ -527,6 +530,7 @@ void LuvSceneTracker::rebuild() {
 
             MFnDagNode fn(path);
             if (fn.isIntermediateObject() || !path.isVisible()) continue;
+            if (notSent::unshadedMeshReason(path)) continue;  // listed by notSent::collect below
             if (isMayaOnly(fn)) {
                 mayaOnly_.add(path);
                 continue;

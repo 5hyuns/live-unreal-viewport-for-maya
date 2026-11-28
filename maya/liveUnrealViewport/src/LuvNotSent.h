@@ -5,6 +5,13 @@
 // easy to mistake for UE's own picture; this list lets the viewport, the
 // Live panel and a warning say so.
 //
+// Polygon meshes Maya does not draw shaded are not sent either and are
+// listed too: templated ones ("template": the template attribute of the mesh
+// or a parent, a drawing override or a display layer set to Template) and
+// ones whose drawing override turns shading off ("wireframe"); rigs use them
+// as cages and proxies. A display type of Reference keeps the shaded drawing,
+// so such meshes are sent.
+//
 // Rig controls and UI (curves, locators, joints, cameras, light icons) are
 // not meant for UE and are not listed. Hidden and intermediate shapes are
 // left out by the same rule as meshes (MDagPath::isVisible).
@@ -25,6 +32,10 @@ struct Item {
 
 // The category of a DAG node UE does not get, or nullptr.
 const char* categoryOf(const MObject& node);
+
+// For a visible mesh path: "template" or "wireframe" when Maya does not draw
+// it shaded (see above), nullptr when it is sent.
+const char* unshadedMeshReason(const MDagPath& path);
 
 // Every visible not-sent node, one entry per node (instances count once),
 // in DAG order. `candidate`, when given, is called for every DAG path of a

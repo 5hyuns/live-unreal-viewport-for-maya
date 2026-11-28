@@ -91,6 +91,19 @@ class NotSent(unittest.TestCase):
         cmds.setAttr(b + ".lodVisibility", 0)
         self.assertEqual([p.split("|")[1] for _, p in not_sent()], ["c"])
 
+    def test_template_and_wireframe_meshes(self):
+        cage = cmds.polyCube(name="cage", constructionHistory=False)[0]
+        proxy = cmds.polySphere(name="proxy", constructionHistory=False)[0]
+        cmds.polyCube(name="body", constructionHistory=False)
+        cmds.setAttr(cage + ".template", True)
+        shape = cmds.listRelatives(proxy, shapes=True)[0]
+        cmds.setAttr(shape + ".overrideEnabled", True)
+        cmds.setAttr(shape + ".overrideShading", False)
+        self.assertEqual(sorted((c, p.split("|")[1]) for c, p in not_sent()),
+                         [("template", "cage"), ("wireframe", "proxy")])
+        cmds.setAttr(cage + ".template", False)
+        self.assertEqual(categories(not_sent()), {"wireframe": 1})
+
     def test_instance_counts_once(self):
         lid = cmds.sphere(name="lid", constructionHistory=False)[0]
         cmds.instance(lid, name="lid2")
