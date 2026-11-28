@@ -21,6 +21,11 @@
                              M_LuvTestNormalTilt (lit gray, constant tangent-space
                              normal (0.6, 0, 0.8): leans toward +U), so each plane
                              faces the sun differently
+  /Game/LuvTests/L_BigLevel1000, L_BigLevel5000  the large-level check: as
+                             L_MeshTest, plus 1000 or 5000 50 cm cubes on a
+                             grid 150 cm apart (UE z = 25), labelled
+                             LuvGrid_<row>_<column>, ten rows to an outliner
+                             folder Grid/Rows_<first row>
 
 Run inside the editor:
   UnrealEditor-Cmd <uproject> -nullrhi -unattended -ExecutePythonScript=<this file>
@@ -136,6 +141,22 @@ def add_normal_props():
         plane.set_actor_label("LuvNormalPlane%d" % yaw)
 
 
+def add_grid(count):
+    import math
+    cube_mesh = unreal.load_asset("/Engine/BasicShapes/Cube")
+    side = int(math.ceil(math.sqrt(count)))
+    half = (side - 1) * 150.0 / 2.0
+    with unreal.ScopedSlowTask(count, "LuvTests grid") as task:
+        for i in range(count):
+            row, column = divmod(i, side)
+            cube = actors.spawn_actor_from_object(
+                cube_mesh, unreal.Vector(column * 150.0 - half, row * 150.0 - half, 25.0))
+            cube.set_actor_scale3d(unreal.Vector(0.5, 0.5, 0.5))
+            cube.set_actor_label("LuvGrid_%03d_%03d" % (row, column))
+            cube.set_folder_path("Grid/Rows_%03d" % (row - row % 10))
+            task.enter_progress_frame(1)
+
+
 def add_lighting(motion_blur=True, exposure_bias=-3.0, sun_and_sky=True, bloom=True):
     if sun_and_sky:
         sun = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 500), unreal.Rotator(0, -50, 30))
@@ -166,7 +187,9 @@ def add_lighting(motion_blur=True, exposure_bias=-3.0, sun_and_sky=True, bloom=T
 
 LEVELS = (("/Game/LuvTests/L_AxisTest", add_axis_props), ("/Game/LuvTests/L_MeshTest", None),
           ("/Game/LuvTests/L_TimeTest", add_time_props), ("/Game/LuvTests/L_MaterialTest", None),
-          ("/Game/LuvTests/L_LightTest", None), ("/Game/LuvTests/L_NormalTest", add_normal_props))
+          ("/Game/LuvTests/L_LightTest", None), ("/Game/LuvTests/L_NormalTest", add_normal_props),
+          ("/Game/LuvTests/L_BigLevel1000", lambda: add_grid(1000)),
+          ("/Game/LuvTests/L_BigLevel5000", lambda: add_grid(5000)))
 wanted = [n.strip() for n in os.environ.get("LUV_LEVELS", "").split(",") if n.strip()]
 for level, add_props in LEVELS:
     if wanted and level.rsplit("/", 1)[1] not in wanted:
