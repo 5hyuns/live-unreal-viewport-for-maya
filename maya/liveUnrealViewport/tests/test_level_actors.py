@@ -155,6 +155,18 @@ class LevelActors(unittest.TestCase):
         moves = [m for m in self.stop() if m[0] == CHAIR]
         self.assertFalse(any(m[1] > 100.0 for m in moves), moves)
 
+    def test_guid_set_while_connected_binds(self):
+        # A node without a GUID sends nothing; setting one later binds it.
+        node = cmds.createNode("transform", name="laterChair")
+        shape = cmds.createNode("luvLevelActor", parent=node)
+        cmds.move(-999, 0, 0, node)
+        self.start()
+        for _ in range(3):
+            through_file(debugSend=True)
+        self.assertEqual(cmds.getAttr(node + ".translateX"), -999.0)
+        cmds.setAttr(shape + ".actorGuid", CHAIR, type="string")
+        self.assertTrue(self.send_until(lambda: abs(cmds.getAttr(node + ".translateX") - 100.0) < 1e-9))
+
     def test_deleting_the_proxy_unbinds(self):
         self.start()
         chair = self.imported()

@@ -110,7 +110,10 @@ public:
         bool actorSent = false;
         // Level actors: the GUID and path read by prepareMeshes(), whether
         // the placement is keyed, and what UE holds.
+        // They are read again only when the shape changes: a large level
+        // lists thousands of these nodes.
         LuvLevelActorValues level, sentLevel;
+        bool levelRead = false, levelValid = false;
         uint32_t levelFlags = 0, sentLevelFlags = 0;
         bool levelSend = false;
         bool levelSent = false;

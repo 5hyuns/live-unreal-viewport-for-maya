@@ -446,7 +446,16 @@ void LuvSceneTracker::onAttributeChanged(MNodeMessage::AttributeMessage msg, MPl
     constexpr int kRelevant = MNodeMessage::kAttributeSet | MNodeMessage::kAttributeAdded |
                               MNodeMessage::kAttributeRemoved | MNodeMessage::kConnectionMade |
                               MNodeMessage::kConnectionBroken;
-    if ((msg & kRelevant) && isStructuralPlug(plug)) static_cast<CallbackTag*>(clientData)->tracker->structureDirty_ = true;
+    auto* tag = static_cast<CallbackTag*>(clientData);
+    if (!(msg & kRelevant)) return;
+    if (isStructuralPlug(plug)) {
+        tag->tracker->structureDirty_ = true;
+        return;
+    }
+    // A level actor's values (string attributes) are read again when set.
+    if (tag->isShape && tag->node.isValid() &&
+        MFnDependencyNode(tag->node.objectRef()).typeId() == LuvLevelActorNode::kId)
+        tag->tracker->dirtyShapes_.insert(tag->node.hashCode());
 }
 
 void LuvSceneTracker::watchNode(const MObject& node, bool isShape, std::unordered_set<unsigned>& watched) {
@@ -661,6 +670,7 @@ void LuvSceneTracker::update() {
         const unsigned hash = key.node.hashCode();
         if (isMesh && shadingChangedShapes_.count(hash)) node->shadingChanged = true;
         if (isMesh && editedShapes_.count(hash)) node->edited = true;
+        if (node->kind == NodeKind::LevelActor && dirtyShapes_.count(hash)) node->levelRead = false;
         bool& flag = isMesh ? node->geometryDirty : node->transformDirty;
         if ((isMesh ? dirtyShapes_ : dirtyTransforms_).count(hash)) flag = true;
         if (timeChanged_ && node->timeDependent) flag = true;
@@ -909,7 +919,11 @@ void LuvSceneTracker::prepareLevelActors() {
         // Keyed placement: the transform's world matrix follows time.
         const Node* parent = n.parentIndex >= 0 ? order_[n.parentIndex] : nullptr;
         n.levelFlags = parent && parent->timeDependent ? u32(kLevelActorAnimated) : 0u;
-        n.levelSend = LuvLevelActorNode::read(n.path.node(), n.level) && n.level.guid.size() == 32 &&
+        if (fullSync_ || n.upsert || !n.levelRead) {
+            n.levelValid = LuvLevelActorNode::read(n.path.node(), n.level) && n.level.guid.size() == 32;
+            n.levelRead = true;
+        }
+        n.levelSend = n.levelValid &&
                       (fullSync_ || n.upsert || !n.levelSent || !(n.level == n.sentLevel) ||
                        n.levelFlags != n.sentLevelFlags);
     }
