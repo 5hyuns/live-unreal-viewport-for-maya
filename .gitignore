@@ -30,6 +30,9 @@ Saved/
 # Assets the plug-in writes into the host project (static mesh bakes)
 ue/LiveUnrealViewportHost/Content/LiveUnrealViewport/
 
+# Large test levels, built by ue/LiveUnrealViewportHost/Scripts/make_test_level.py
+ue/LiveUnrealViewportHost/Content/LuvTests/L_BigLevel*.umap
+
 # Caches
 __pycache__/
 *.pyc
