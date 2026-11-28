@@ -440,6 +440,26 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 			Reader.string(A->assetPath, Path);
 			ApplyEngineActor(A->id, *Node, LuvProperties::ToString(Path), LuvProperties::ReadParams(Reader, Record, A->props), Out);
 		}
+		else if (const LevelActorRecord* L = Record.as<LevelActorRecord>())
+		{
+			FNode* Node = Nodes.Find(L->id);
+			if (!Node || Node->Kind != uint32(NodeKind::LevelActor))
+			{
+				++Out.UnknownIds;
+				continue;
+			}
+			if (!validLevelActor(Reader, Record))
+			{
+				++Out.BadRecords;
+				continue;
+			}
+			std::string_view Guid, Path;
+			Reader.string(L->actorGuid, Guid);
+			Reader.string(L->actorPath, Path);
+			Node->LevelGuid = LuvProperties::ToString(Guid);
+			Node->LevelPath = LuvProperties::ToString(Path);
+			Node->LevelFlags = L->flags;
+		}
 		else if (const GpuCacheRecord* G = Record.as<GpuCacheRecord>())
 		{
 			FNode* Node = Nodes.Find(G->id);
@@ -691,7 +711,8 @@ void FLuvSceneReplica::AttachToParent(uint64 Id, FNode& Node)
 	}
 	const FNode* Parent = Node.ParentId ? Nodes.Find(Node.ParentId) : nullptr;
 	USceneComponent* ParentComponent = Parent && Parent->Component ? Parent->Component.Get() : Root->GetRootComponent();
-	if (Node.Kind == uint32(NodeKind::Mesh) || Node.Kind == uint32(NodeKind::Light) || Node.Kind == uint32(NodeKind::GpuCache))
+	if (Node.Kind == uint32(NodeKind::Mesh) || Node.Kind == uint32(NodeKind::Light) || Node.Kind == uint32(NodeKind::GpuCache) ||
+		Node.Kind == uint32(NodeKind::LevelActor))
 	{
 		// A shape sits exactly where its transform is.
 		Node.Component->AttachToComponent(ParentComponent, FAttachmentTransformRules::SnapToTargetIncludingScale);
@@ -700,6 +721,26 @@ void FLuvSceneReplica::AttachToParent(uint64 Id, FNode& Node)
 	{
 		Node.Component->AttachToComponent(ParentComponent, FAttachmentTransformRules::KeepWorldTransform);
 	}
+}
+
+TArray<FLuvSceneReplica::FLevelActorNode> FLuvSceneReplica::LevelActorNodes() const
+{
+	TArray<FLevelActorNode> Out;
+	for (const TPair<uint64, FNode>& Pair : Nodes)
+	{
+		const FNode& Node = Pair.Value;
+		if (Node.Kind != uint32(NodeKind::LevelActor) || Node.LevelGuid.IsEmpty() || !Node.Component)
+		{
+			continue;
+		}
+		FLevelActorNode& L = Out.AddDefaulted_GetRef();
+		L.Id = Pair.Key;
+		L.Guid = Node.LevelGuid;
+		L.Path = Node.LevelPath;
+		L.Flags = Node.LevelFlags;
+		L.World = Node.Component->GetComponentTransform();
+	}
+	return Out;
 }
 
 void FLuvSceneReplica::Remove(uint64 Id)

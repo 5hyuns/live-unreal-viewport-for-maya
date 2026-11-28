@@ -34,6 +34,12 @@ LIVEUNREALVIEWPORTRUNTIME_API FMatrix FromMaya(const double M[4][4]);
 // World or local matrix: M_ue = C^-1 * M_maya * C.
 LIVEUNREALVIEWPORTRUNTIME_API FMatrix MatrixToUE(const double MayaMatrix[4][4], EMayaUp Up);
 
+// The other way: M_maya = C * M_ue * C^-1 (C is its own inverse).
+LIVEUNREALVIEWPORTRUNTIME_API void MatrixToMaya(const FMatrix& UeMatrix, EMayaUp Up, double OutMayaMatrix[4][4]);
+
+// A UE point or direction in Maya's axes (the same mapping as PointToUE).
+LIVEUNREALVIEWPORTRUNTIME_API FVector PointToMaya(const FVector& UePoint, EMayaUp Up);
+
 // Triangle index order needs no change: the reflection in the basis change
 // turns Maya's front faces into the orientation UE draws as front faces.
 

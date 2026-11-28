@@ -87,6 +87,14 @@ void readUeEvents(ipc::ClientSession& client) {
             if (rd.string(log->message, text)) showUeLog(LogLevel(log->level), text);
         } else if (const auto* cam = rv.as<UeCameraEvent>()) {
             cameraPull::onUeCamera(cam->cameraWorld.m, cam->horizontalFovRadians);
+        } else if (const auto* actorInfo = rv.as<LevelActorInfoEvent>()) {
+            std::string_view guid, label, path;
+            if (validLevelActorInfo(rd, rv) && rd.string(actorInfo->actorGuid, guid) && rd.string(actorInfo->label, label) &&
+                rd.string(actorInfo->actorPath, path))
+                levelActors::onInfo(actorInfo->pickId, std::string(guid), std::string(label), std::string(path),
+                                    actorInfo->world.m, actorInfo->boundsMin, actorInfo->boundsMax);
+        } else if (const auto* moved = rv.as<LevelActorMovedEvent>()) {
+            levelActors::onMoved(LuvSceneTracker::get().levelActorShape(moved->id), moved->world.m);
         } else if (const auto* err = rv.as<NodeErrorEvent>()) {
             // Node errors name a slot or a node (a GPU cache UE cannot read,
             // an engine actor it cannot place): a warning once per message.

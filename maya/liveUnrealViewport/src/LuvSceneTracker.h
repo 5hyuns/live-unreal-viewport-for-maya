@@ -59,6 +59,7 @@
 #include <vector>
 
 #include "LuvEngineActorNode.h"
+#include "LuvLevelActorNode.h"
 #include "LuvGeometry.h"
 #include "LuvLights.h"
 #include "LuvMaterialAttrs.h"
@@ -107,6 +108,12 @@ public:
         LuvEngineActorValues actor, sentActor;
         bool actorSend = false;
         bool actorSent = false;
+        // Level actors: the GUID and path read by prepareMeshes(), whether
+        // the placement is keyed, and what UE holds.
+        LuvLevelActorValues level, sentLevel;
+        uint32_t levelFlags = 0, sentLevelFlags = 0;
+        bool levelSend = false;
+        bool levelSent = false;
         // GPU caches: the Alembic file and geometry path read by
         // prepareMeshes() and what UE holds.
         std::string cacheFile, cacheGeometry, sentCacheFile, sentCacheGeometry;
@@ -190,6 +197,8 @@ public:
     // The Maya name of a tracked node, its transform for a shape (empty for
     // an unknown id).
     MString nodeName(uint64_t id) const;
+    // The luvLevelActor shape tracked as node `id`, invalid when none is.
+    MDagPath levelActorShape(uint64_t id) const;
 
     // Visible mesh shapes kept in Maya with luvMayaOnly (as of the last update()).
     const MSelectionList& mayaOnlyShapes() const { return mayaOnly_; }
@@ -266,9 +275,11 @@ private:
     void writeMeshRecords(protocol::RecordWriter& w) const;
     void writeLightRecords(protocol::RecordWriter& w) const;
     void writeEngineActorRecords(protocol::RecordWriter& w) const;
+    void writeLevelActorRecords(protocol::RecordWriter& w) const;
     void writeGpuCacheRecords(protocol::RecordWriter& w) const;
     void prepareLights();
     void prepareEngineActors();
+    void prepareLevelActors();
     void prepareGpuCaches();
     void recordDraw();
     uint64_t recordThroughMap(const Node& mesh);

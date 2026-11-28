@@ -48,6 +48,24 @@ FMatrix MatrixToUE(const double MayaMatrix[4][4], EMayaUp Up)
 	return C * FromMaya(MayaMatrix) * C;
 }
 
+void MatrixToMaya(const FMatrix& UeMatrix, EMayaUp Up, double Out[4][4])
+{
+	const FMatrix C = Basis(Up);
+	const FMatrix M = C * UeMatrix * C;
+	for (int32 Row = 0; Row < 4; ++Row)
+	{
+		for (int32 Col = 0; Col < 4; ++Col)
+		{
+			Out[Row][Col] = M.M[Row][Col];
+		}
+	}
+}
+
+FVector PointToMaya(const FVector& P, EMayaUp Up)
+{
+	return PointToUE(P, Up);  // the mapping is its own inverse
+}
+
 FCameraPose CameraToUE(const double CameraWorld[4][4], EMayaUp Up)
 {
 	const FVector MayaUp(CameraWorld[1][0], CameraWorld[1][1], CameraWorld[1][2]);

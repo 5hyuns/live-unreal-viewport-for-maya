@@ -20,6 +20,7 @@
 #include "Containers/Queue.h"
 #include "LuvCoords.h"
 #include "LuvFrameRenderer.h"
+#include "LuvLevelActors.h"
 #include "LuvMaterialSlots.h"
 #include "LuvPlayblast.h"
 #include "LuvSceneReplica.h"
@@ -98,6 +99,10 @@ private:
 	// Sends MaterialPicked or AssetPicked for every pick made in the asset picker.
 	void PostPicks();
 	void PostMaterialLists();
+	// LevelActorMoved and LevelActorInfo events (Imports: pick id -> the
+	// actors selected in UE), and level actor node errors.
+	void PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
+		const TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>>& Imports);
 	// Playblast lockstep: waits until Maya's next request is queued; leaves
 	// the playblast state when none comes within FLuvPlayblast::kIdleSeconds.
 	void WaitForNextPlayblastRequest();
@@ -114,6 +119,7 @@ private:
 	TUniquePtr<FLuvSceneReplica> Replica;
 	TUniquePtr<FLuvWorldAdvance> WorldAdvance;
 	TUniquePtr<FLuvAssetPicker> AssetPicker;
+	FLuvLevelActors LevelActors;
 	TArray<FString> MaterialListFolders;  // Command(ListMaterials) not answered yet
 	FLuvMaterialListWatch MaterialListWatch;
 	TQueue<FIoEvent, EQueueMode::Spsc> IoEvents;

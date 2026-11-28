@@ -35,6 +35,20 @@
 //   --ue-camera M   answer Command(PullUeCamera) with UeCamera; M is 17
 //                   comma-separated numbers: the camera world matrix (Maya
 //                   convention, row by row) and the horizontal FOV in degrees
+//   --level-actors SPEC
+//                   the open level's actors, "GUID:label:x:y:z" separated by
+//                   ';' (Maya world position, cm; box +-50 cm). Every one is
+//                   "selected": Command(ImportSelectedActors) is answered with
+//                   a LevelActorInfo event for each. As UE, a LevelActor node
+//                   is bound by GUID (unknown: NodeError), takes the actor's
+//                   place when bound (LevelActorMoved, the node's Transform of
+//                   that request is not applied), and afterwards moves the
+//                   actor with its parent's Transform records unless the node
+//                   is animated (NodeError). Each move is printed as
+//                   "level actor GUID at x y z".
+//   --move-level-actor K:GUID:x:y:z
+//                   after the Kth request the actor is moved "in UE" and its
+//                   bound nodes are told with LevelActorMoved
 //   --expect-lights SPEC
 //                   the lights (fake-maya's --lights format) a full sync must
 //                   carry, and every later Light must match; a difference is
@@ -49,6 +63,7 @@
 // topology hash is unknown is answered with a TopologyRequest event; a record
 // that fails the checks is answered with an error Log event. Events are posted
 // for requests without a view too (a small response region is made for them).
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +111,30 @@ SlotEcho copySlot(const RecordReader& rd, const RecordView& rv, const MaterialSl
 }
 
 bool isMissing(const std::string& path) { return path.rfind("/Missing/", 0) == 0; }
+
+struct LevelActor {
+    std::string guid, label;
+    double world[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+};
+
+std::vector<std::string> splitOn(const std::string& text, char sep) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    for (size_t at; (at = text.find(sep, start)) != std::string::npos; start = at + 1)
+        parts.push_back(text.substr(start, at - start));
+    parts.push_back(text.substr(start));
+    return parts;
+}
+
+// "GUID:label:x:y:z" -> actor; false when malformed.
+bool parseLevelActor(const std::string& text, LevelActor& out) {
+    const std::vector<std::string> parts = splitOn(text, ':');
+    if (parts.size() != 5 || parts[0].size() != 32) return false;
+    out.guid = parts[0];
+    out.label = parts[1];
+    for (int i = 0; i < 3; ++i) out.world[3][i] = std::atof(parts[2 + i].c_str());
+    return true;
+}
 
 struct MeshEntry {
     u64 topologyHash = 0;
@@ -184,6 +223,44 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
     }
+    std::vector<LevelActor> levelActors;
+    {
+        const std::string all = tools::narrow(args.str(L"--level-actors"));
+        for (const std::string& item : all.empty() ? std::vector<std::string>{} : splitOn(all, ';')) {
+            LevelActor a;
+            if (!parseLevelActor(item, a)) {
+                fprintf(stderr, "fake-ue: bad --level-actors item '%s'\n", item.c_str());
+                return 2;
+            }
+            levelActors.push_back(a);
+        }
+    }
+    long long moveAfter = 0;
+    LevelActor moveTo;
+    {
+        const std::string text = tools::narrow(args.str(L"--move-level-actor"));
+        if (!text.empty()) {
+            const std::vector<std::string> parts = splitOn(text, ':');
+            if (parts.size() != 5 ||
+                !parseLevelActor(parts[1] + ":moved:" + parts[2] + ":" + parts[3] + ":" + parts[4], moveTo)) {
+                fprintf(stderr, "fake-ue: --move-level-actor needs K:GUID:x:y:z\n");
+                return 2;
+            }
+            moveAfter = std::atoll(parts[0].c_str());
+        }
+    }
+    auto findActor = [&](const std::string& guid) -> LevelActor* {
+        for (LevelActor& a : levelActors)
+            if (a.guid == guid) return &a;
+        return nullptr;
+    };
+    struct Bound {
+        std::string guid;
+        u64 parentId = 0;
+        bool animated = false;
+    };
+    std::unordered_map<u64, Bound> bound;      // LevelActor node id -> actor
+    std::unordered_map<u64, u64> nodeParents;  // every node's parent
     const std::wstring expectLightsText = args.str(L"--expect-lights");
     const std::vector<tools::LightSpec> expectLights = tools::parseLights(tools::narrow(expectLightsText));
     long long requestCount = 0;
@@ -223,6 +300,7 @@ int wmain(int argc, wchar_t** argv) {
             printf("fake-ue: Maya disconnected\n");
             fflush(stdout);
             wasConnected = false;
+            bound.clear();
             continue;
         }
         if (r != ipc::WaitResult::Signaled) continue;
@@ -259,6 +337,10 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<std::string> recordProblems;
         std::vector<tools::LightSpec> lights;
         std::vector<std::pair<u64, std::string>> missingCaches;  // GPU cache node, file
+        std::vector<u64> actorImports;                         // ImportSelectedActors pick ids
+        std::vector<std::pair<u64, std::string>> nodeErrors;   // node, message
+        std::vector<u64> movedNodes;                           // LevelActorMoved to send
+        std::unordered_map<u64, const TransformRecord*> transforms;
         RecordView rv;
         while (rd.next(rv)) {
             if (const auto* t = rv.as<TimeRecord>()) mayaFrame = t->frame;
@@ -298,7 +380,29 @@ int wmain(int argc, wchar_t** argv) {
                         missingCaches.emplace_back(g->id, std::string(file));
                 }
             }
+            if (const auto* n = rv.as<NodeUpsertRecord>()) nodeParents[n->id] = n->parentId;
+            if (const auto* t = rv.as<TransformRecord>()) transforms[t->id] = t;
+            if (const auto* gone = rv.as<NodeRemoveRecord>()) bound.erase(gone->id);
+            if (const auto* la = rv.as<LevelActorRecord>()) {
+                std::string_view guid;
+                if (!validLevelActor(rd, rv) || !rd.string(la->actorGuid, guid)) {
+                    recordProblems.push_back("bad LevelActor for id " + std::to_string(la->id));
+                } else if (!findActor(std::string(guid))) {
+                    bound.erase(la->id);
+                    nodeErrors.emplace_back(la->id, "no actor with GUID " + std::string(guid) + " in the open level");
+                } else {
+                    const bool first = !bound.count(la->id) || bound[la->id].guid != guid;
+                    Bound& b = bound[la->id];
+                    b.guid = guid;
+                    b.parentId = nodeParents[la->id];
+                    b.animated = (la->flags & kLevelActorAnimated) != 0;
+                    if (b.animated)
+                        nodeErrors.emplace_back(la->id, "the node's placement is keyed; the level actor is not moved");
+                    if (first) movedNodes.push_back(la->id);  // the level's place wins when bound
+                }
+            }
             if (const auto* c = rv.as<CommandRecord>()) {
+                if (c->command == u32(CommandKind::ImportSelectedActors)) actorImports.push_back(c->targetId);
                 if (c->command == u32(CommandKind::OpenMaterialPicker)) picks.push_back(c->targetId);
                 if (c->command == u32(CommandKind::OpenAssetPicker)) {
                     std::string_view kind;
@@ -326,6 +430,28 @@ int wmain(int argc, wchar_t** argv) {
                                v->projection.m[i][2], v->projection.m[i][3]);
                     fflush(stdout);
                 }
+            }
+        }
+        // Moves from Maya: a bound node's parent Transform, unless the node was
+        // bound by this request (then the level's place wins) or is animated.
+        for (const auto& [id, b] : bound) {
+            auto t = transforms.find(b.parentId);
+            if (t == transforms.end() || b.animated ||
+                std::find(movedNodes.begin(), movedNodes.end(), id) != movedNodes.end())
+                continue;
+            if (LevelActor* a = findActor(b.guid)) {
+                std::memcpy(a->world, t->second->world.m, sizeof a->world);
+                printf("level actor %s at %.6f %.6f %.6f\n", a->guid.c_str(), a->world[3][0], a->world[3][1],
+                       a->world[3][2]);
+                fflush(stdout);
+            }
+        }
+        if (moveAfter > 0 && requestCount + 1 == moveAfter) {
+            if (LevelActor* a = findActor(moveTo.guid)) {
+                for (int i = 0; i < 3; ++i) a->world[3][i] = moveTo.world[3][i];
+                for (const auto& [id, b] : bound)
+                    if (b.guid == a->guid && std::find(movedNodes.begin(), movedNodes.end(), id) == movedNodes.end())
+                        movedNodes.push_back(id);
             }
         }
         std::vector<u64> wanted;
@@ -360,7 +486,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool anyEvents =
             !wanted.empty() || !problems.empty() || !slots.empty() ||
             ((!picks.empty() || !assetPicks.empty()) && !pickedPath.empty()) || !listFolders.empty() ||
-            !missingCaches.empty() ||
+            !missingCaches.empty() || !actorImports.empty() || !nodeErrors.empty() || !movedNodes.empty() ||
                                (cameraPulls > 0 && !ueCamera.empty());
         auto postEvents = [&] {
             if (!anyEvents) return;
@@ -390,6 +516,44 @@ int wmain(int argc, wchar_t** argv) {
                         err->id = id;
                         err->code = 2;
                         err->message = w.appendString("the GPU cache is not shown in UE: no such file: " + file);
+                    }
+                    w.end(err);
+                }
+                for (u64 pick : actorImports)
+                    for (const LevelActor& a : levelActors) {
+                        auto* e = w.begin<LevelActorInfoEvent>();
+                        const StringRef guid = w.appendString(a.guid);
+                        const StringRef label = w.appendString(a.label);
+                        const StringRef path = w.appendString("/Game/Fake/L_Fake.L_Fake:PersistentLevel." + a.label);
+                        if (e) {
+                            e->pickId = pick;
+                            e->actorGuid = guid;
+                            e->label = label;
+                            e->actorPath = path;
+                            std::memcpy(e->world.m, a.world, sizeof a.world);
+                            for (int i = 0; i < 3; ++i) {
+                                e->boundsMin[i] = -50.0;
+                                e->boundsMax[i] = 50.0;
+                            }
+                        }
+                        w.end(e);
+                    }
+                for (u64 id : movedNodes) {
+                    const LevelActor* a = findActor(bound[id].guid);
+                    if (!a) continue;
+                    auto* e = w.begin<LevelActorMovedEvent>();
+                    if (e) {
+                        e->id = id;
+                        std::memcpy(e->world.m, a->world, sizeof a->world);
+                    }
+                    w.end(e);
+                }
+                for (const auto& [id, message] : nodeErrors) {
+                    auto* err = w.begin<NodeErrorEvent>();
+                    if (err) {
+                        err->id = id;
+                        err->code = 3;
+                        err->message = w.appendString(message);
                     }
                     w.end(err);
                 }

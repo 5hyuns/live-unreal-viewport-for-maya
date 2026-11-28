@@ -176,6 +176,17 @@ def create_engine_actor():
     return node
 
 
+def import_ue_actors():
+    """Brings the actors selected in UE's editor into Maya as luvLevelActor
+    nodes; moving a node moves its actor in UE's level. Returns the import id,
+    or None when not connected."""
+    try:
+        return cmds.liveUnrealViewport(importUeActors=True)
+    except RuntimeError:
+        cmds.warning("Live Unreal Viewport: connect to UE first")
+        return None
+
+
 # Engine Actors the next pick from UE's asset picker goes to.
 _engine_actor_targets = []
 
@@ -317,6 +328,7 @@ ITEMS = [
     ("Material Window", material_window),
     ("Create Engine Actor", create_engine_actor),
     ("Pick Engine Actor Asset in UE...", pick_engine_actor_asset),
+    ("Import Selected UE Actors", import_ue_actors),
     ("Pull UE Camera to This Panel's Camera", pull_camera),
     ("Focus Camera on Selection", focus_on_selection),
     ("Bake Selection to Static Mesh", bake_selection),

@@ -7,6 +7,7 @@
 #include "LuvCommand.h"
 #include "LuvConnection.h"
 #include "LuvEngineActorNode.h"
+#include "LuvLevelActorNode.h"
 #include "LuvProtocol.h"
 #include "LuvRenderOverride.h"
 #include "LuvSceneTracker.h"
@@ -32,6 +33,13 @@ MStatus initializePlugin(MObject obj) {
         status.perror("registerNode luvEngineActor");
         return status;
     }
+    status = plugin.registerNode(luv::LuvLevelActorNode::kTypeName, luv::LuvLevelActorNode::kId,
+                                 luv::LuvLevelActorNode::creator, luv::LuvLevelActorNode::initialize,
+                                 MPxNode::kLocatorNode, &luv::LuvLevelActorNode::kDrawClassification);
+    if (!status) {
+        status.perror("registerNode luvLevelActor");
+        return status;
+    }
     status = plugin.registerNode(luv::LuvSettingsNode::kTypeName, luv::LuvSettingsNode::kId,
                                  luv::LuvSettingsNode::creator, luv::LuvSettingsNode::initialize);
     if (!status) {
@@ -42,6 +50,10 @@ MStatus initializePlugin(MObject obj) {
                                                                    luv::LuvEngineActorNode::kDrawRegistrantId,
                                                                    luv::LuvEngineActorDrawOverride::creator);
     if (!status) status.perror("registerDrawOverrideCreator luvEngineActor");
+    status = MHWRender::MDrawRegistry::registerDrawOverrideCreator(luv::LuvLevelActorNode::kDrawClassification,
+                                                                   luv::LuvLevelActorNode::kDrawRegistrantId,
+                                                                   luv::LuvLevelActorDrawOverride::creator);
+    if (!status) status.perror("registerDrawOverrideCreator luvLevelActor");
 
     // Shaders sit in a "shaders" folder next to the plug-in.
     luv::LuvRenderOverride::setShaderFolder(plugin.loadPath() + "/shaders");
@@ -68,7 +80,10 @@ MStatus uninitializePlugin(MObject obj) {
     }
     MHWRender::MDrawRegistry::deregisterDrawOverrideCreator(luv::LuvEngineActorNode::kDrawClassification,
                                                             luv::LuvEngineActorNode::kDrawRegistrantId);
+    MHWRender::MDrawRegistry::deregisterDrawOverrideCreator(luv::LuvLevelActorNode::kDrawClassification,
+                                                            luv::LuvLevelActorNode::kDrawRegistrantId);
     plugin.deregisterNode(luv::LuvSettingsNode::kId);
+    plugin.deregisterNode(luv::LuvLevelActorNode::kId);
     MStatus status = plugin.deregisterNode(luv::LuvEngineActorNode::kId);
     if (!status) status.perror("deregisterNode luvEngineActor");
     status = plugin.deregisterCommand(luv::LuvCommand::kName);

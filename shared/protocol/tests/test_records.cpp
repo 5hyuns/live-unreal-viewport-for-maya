@@ -802,3 +802,65 @@ TEST_CASE("records: GpuCache round-trips; no file or a string outside the record
     bad->geometryPath.offset = u32(w.used()) + 64;
     CHECK_FALSE(validGpuCache(rd, rv));
 }
+
+TEST_CASE("records: LevelActor and its events round-trip; a GUID of the wrong length fails them") {
+    auto block = makeBlock(4096);
+    RecordWriter w(block.data(), u32(block.size()), 0);
+    auto* r = w.begin<LevelActorRecord>();
+    REQUIRE(r);
+    r->id = 7;
+    r->actorGuid = w.appendString("0123456789ABCDEF0123456789ABCDEF");
+    r->actorPath = w.appendString("/Game/Maps/L_Set.L_Set:PersistentLevel.Chair_3");
+    w.end(r);
+    auto* info = w.begin<LevelActorInfoEvent>();
+    REQUIRE(info);
+    info->pickId = 3;
+    info->actorGuid = w.appendString("FEDCBA9876543210FEDCBA9876543210");
+    info->label = w.appendString("Chair_3");
+    info->actorPath = w.appendString("");
+    info->world.m[3][0] = 100.0;
+    info->boundsMin[0] = -50.0;
+    info->boundsMax[0] = 50.0;
+    w.end(info);
+    auto* moved = w.begin<LevelActorMovedEvent>();
+    REQUIRE(moved);
+    moved->id = 7;
+    moved->world.m[3][2] = -25.0;
+    w.end(moved);
+    REQUIRE(w.ok());
+
+    RecordReader rd(block.data(), w.used(), 0, w.recordCount());
+    RecordView rv;
+    REQUIRE(rd.next(rv));
+    const auto* a = rv.as<LevelActorRecord>();
+    REQUIRE(a);
+    CHECK(a->id == 7);
+    CHECK(validLevelActor(rd, rv));
+    std::string_view guid;
+    REQUIRE(rd.string(a->actorGuid, guid));
+    CHECK(guid == "0123456789ABCDEF0123456789ABCDEF");
+    auto* bad = const_cast<LevelActorRecord*>(a);
+    bad->actorGuid.byteLength = 31;
+    CHECK_FALSE(validLevelActor(rd, rv));
+    bad->actorGuid.byteLength = 32;
+    bad->actorPath.offset = u32(w.used()) + 64;
+    CHECK_FALSE(validLevelActor(rd, rv));
+
+    REQUIRE(rd.next(rv));
+    const auto* i = rv.as<LevelActorInfoEvent>();
+    REQUIRE(i);
+    CHECK(validLevelActorInfo(rd, rv));
+    CHECK(i->pickId == 3);
+    CHECK(i->world.m[3][0] == 100.0);
+    CHECK(i->boundsMax[0] == 50.0);
+    std::string_view label;
+    REQUIRE(rd.string(i->label, label));
+    CHECK(label == "Chair_3");
+
+    REQUIRE(rd.next(rv));
+    const auto* m = rv.as<LevelActorMovedEvent>();
+    REQUIRE(m);
+    CHECK(m->id == 7);
+    CHECK(m->world.m[3][2] == -25.0);
+    CHECK_FALSE(rd.next(rv));
+}

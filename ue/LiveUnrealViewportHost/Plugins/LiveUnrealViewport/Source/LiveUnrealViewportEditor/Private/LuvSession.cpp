@@ -9,6 +9,7 @@
 #include "HAL/IConsoleManager.h"
 #include "LevelSequenceEditorBlueprintLibrary.h"
 #include "MovieSceneSequencePlayer.h"
+#include "LiveUnrealViewportRoot.h"
 #include "LiveUnrealViewportSubsystem.h"
 #include "Engine/World.h"
 #include "HAL/Event.h"
@@ -386,6 +387,12 @@ void FLuvSession::Tick(float DeltaTime)
 	}
 	PostPicks();
 	PostMaterialLists();
+	if (Status.bConnected)
+	{
+		FLuvLevelActors::FOut LevelOut;
+		LevelActors.Tick(FPlatformTime::Seconds(), LevelOut);
+		PostLevelActorEvents(LevelOut, {});
+	}
 	// Texture and GPU cache files edited on disk while in use: their
 	// materials and meshes take the new data with Maya's next redraw.
 	if (Replica && FPlatformTime::Seconds() >= NextFileCheckAt)
@@ -496,6 +503,7 @@ void FLuvSession::OnDisconnected()
 	Playblast.OnDisconnect();
 	Status.bPlayblast = false;
 	bHoldingFrame = false;
+	LevelActors.Reset();  // the actors stay where they are
 	if (Replica)
 	{
 		Replica->Clear();
@@ -556,6 +564,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	TArray<uint64> BakeIds;
 	FString LevelPath;
 	int32 CameraPulls = 0;
+	TArray<uint64> ActorImports;
 	View.Seq = Header->seq;
 	View.bDeterministic = (Header->flags & kRequestDeterministic) != 0;
 	bool bHaveView = false;
@@ -619,6 +628,10 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			else if (C->command == uint32(CommandKind::PullUeCamera))
 			{
 				++CameraPulls;
+			}
+			else if (C->command == uint32(CommandKind::ImportSelectedActors))
+			{
+				ActorImports.Add(C->targetId);
 			}
 			else if (C->command == uint32(CommandKind::ListMaterials))
 			{
@@ -691,6 +704,29 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	Replica->Apply(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr, Bytes.data(), uint32(Bytes.size()),
 		LastUp, Applied);
 	Status.NodeCount = Replica->NumNodes();
+	// Level actors move after Apply: the replica keeps the level's dirty
+	// state as it was, a level actor's move makes it dirty.
+	{
+		if (Header->flags & kRequestFullSync)
+		{
+			LevelActors.Reset();  // every node binds again and takes its actor's place
+		}
+		FLuvLevelActors::FOut LevelOut;
+		LevelActors.Update(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr, Replica->LevelActorNodes(),
+			Replica->GetRoot(), FPlatformTime::Seconds(), LevelOut);
+		TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>> Imports;
+		for (uint64 Pick : ActorImports)
+		{
+			Imports.Emplace(Pick, FLuvLevelActors::Selected(Replica->GetRoot()));
+			if (Imports.Last().Value.Num() == 0)
+			{
+				const FString Message = TEXT("no actor selected in UE to import (select level actors in the outliner or viewport)");
+				UE_LOG(LogLiveUnrealViewport, Warning, TEXT("%s"), *Message);
+				Applied.Warnings.Add(Message);
+			}
+		}
+		PostLevelActorEvents(LevelOut, Imports);
+	}
 	for (uint64 Id : BakeIds)
 	{
 		USceneComponent* Component = Replica->FindComponent(Id);
@@ -840,6 +876,80 @@ void FLuvSession::PostMaterialLists()
 			{
 				E->folder = W.appendString(ToUtf8(Answer.Key));
 				E->paths = W.appendString(ToUtf8(Answer.Value));
+			}
+			W.end(E);
+		}
+	});
+}
+
+void FLuvSession::PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
+	const TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>>& Imports)
+{
+	bool bAny = !Out.IsEmpty();
+	for (const TPair<uint64, TArray<FLuvLevelActorInfo>>& Import : Imports)
+	{
+		bAny |= Import.Value.Num() > 0;
+	}
+	if (!bAny || !Server)
+	{
+		return;
+	}
+	for (const FLuvNodeError& Error : Out.Errors)
+	{
+		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("level actor node %llu: %s"), (unsigned long long)Error.Id, *Error.Message);
+	}
+	const LuvCoords::EMayaUp Up = LastUp;
+	Server->postEvents([&Out, &Imports, Up](RecordWriter& W)
+	{
+		for (const TPair<uint64, TArray<FLuvLevelActorInfo>>& Import : Imports)
+		{
+			for (const FLuvLevelActorInfo& Info : Import.Value)
+			{
+				LevelActorInfoEvent* E = W.begin<LevelActorInfoEvent>();
+				const StringRef Guid = W.appendString(ToUtf8(Info.Guid));
+				const StringRef Label = W.appendString(ToUtf8(Info.Label));
+				const StringRef Path = W.appendString(ToUtf8(Info.Path));
+				if (E)
+				{
+					E->pickId = Import.Key;
+					E->actorGuid = Guid;
+					E->label = Label;
+					E->actorPath = Path;
+					LuvCoords::MatrixToMaya(Info.World.ToMatrixWithScale(), Up, E->world.m);
+					// The box's corners in Maya's axes: still a box along the axes.
+					FBox Maya(ForceInit);
+					if (Info.LocalBounds.IsValid)
+					{
+						Maya += LuvCoords::PointToMaya(Info.LocalBounds.Min, Up);
+						Maya += LuvCoords::PointToMaya(Info.LocalBounds.Max, Up);
+					}
+					for (int32 Axis = 0; Axis < 3; ++Axis)
+					{
+						E->boundsMin[Axis] = Maya.IsValid ? Maya.Min[Axis] : 1.0;
+						E->boundsMax[Axis] = Maya.IsValid ? Maya.Max[Axis] : -1.0;
+					}
+				}
+				W.end(E);
+			}
+		}
+		for (const TPair<uint64, FTransform>& Moved : Out.Moved)
+		{
+			LevelActorMovedEvent* E = W.begin<LevelActorMovedEvent>();
+			if (E)
+			{
+				E->id = Moved.Key;
+				LuvCoords::MatrixToMaya(Moved.Value.ToMatrixWithScale(), Up, E->world.m);
+			}
+			W.end(E);
+		}
+		for (const FLuvNodeError& Error : Out.Errors)
+		{
+			NodeErrorEvent* E = W.begin<NodeErrorEvent>();
+			if (E)
+			{
+				E->id = Error.Id;
+				E->code = Error.Code;
+				E->message = W.appendString(ToUtf8(Error.Message));
 			}
 			W.end(E);
 		}

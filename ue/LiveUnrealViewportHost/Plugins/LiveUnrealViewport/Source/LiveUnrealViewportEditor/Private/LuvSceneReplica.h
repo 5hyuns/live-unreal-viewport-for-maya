@@ -67,6 +67,17 @@ public:
 	ULightComponent* FindLight(uint64 Id) const;
 	// The spawned actor of an EngineActor node, or null.
 	AActor* FindActor(uint64 Id) const;
+	// LevelActor nodes that have their LevelActor record: the actor they
+	// stand for and where Maya has them (UE world transform).
+	struct FLevelActorNode
+	{
+		uint64 Id = 0;
+		FString Guid;
+		FString Path;
+		uint32 Flags = 0;  // LevelActorFlags
+		FTransform World;
+	};
+	TArray<FLevelActorNode> LevelActorNodes() const;
 	ALiveUnrealViewportRoot* GetRoot() const { return Root; }
 	FLuvMaterialSlots& GetMaterials() { return Materials; }
 
@@ -99,6 +110,11 @@ private:
 		FString CacheFile;
 		int32 CacheFrame = INDEX_NONE;
 		LuvCoords::EMayaUp CacheUp = LuvCoords::EMayaUp::Y;
+		// LevelActor nodes: the level actor's GUID and path, and the flags
+		// (an actor of the level, never owned or destroyed by the replica).
+		FString LevelGuid;
+		FString LevelPath;
+		uint32 LevelFlags = 0;
 	};
 	// An Alembic file used by GPU cache nodes (several nodes often share one),
 	// with the last frame read from it.

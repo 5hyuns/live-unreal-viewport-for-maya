@@ -42,6 +42,7 @@ const char* kBake[] = {"-bk", "-bake"};
 const char* kPullCamera[] = {"-pc", "-pullCamera"};
 const char* kLoadLevel[] = {"-ll", "-loadLevel"};
 const char* kPickAsset[] = {"-pa", "-pickAsset"};
+const char* kImportUeActors[] = {"-iua", "-importUeActors"};
 const char* kPickCallback[] = {"-pcb", "-pickCallback"};
 const char* kSettingsNode[] = {"-sn", "-settingsNode"};
 const char* kRenderWarmup[] = {"-rw", "-renderWarmup"};
@@ -278,6 +279,7 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kBake[0], kBake[1], MSyntax::kString);
     syntax.addFlag(kPullCamera[0], kPullCamera[1], MSyntax::kString);
     syntax.addFlag(kPickAsset[0], kPickAsset[1], MSyntax::kString);
+    syntax.addFlag(kImportUeActors[0], kImportUeActors[1]);
     syntax.addFlag(kPickCallback[0], kPickCallback[1], MSyntax::kString);
     syntax.addFlag(kLoadLevel[0], kLoadLevel[1], MSyntax::kString);
     syntax.addFlag(kSettingsNode[0], kSettingsNode[1]);
@@ -620,6 +622,22 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         LuvSceneTracker& tracker = LuvSceneTracker::get();
         if (!tracker.active()) tracker.start();
         tracker.queueCommand(protocol::CommandKind::OpenAssetPicker, id, kind.asUTF8());
+        if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
+        setResult(int(id));
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kImportUeActors[0])) {
+        // Brings the actors selected in UE's editor into Maya as luvLevelActor
+        // nodes (Command(ImportSelectedActors); UE answers with one
+        // LevelActorInfo event per actor). Returns the import's id.
+        if (!connection.session()) {
+            displayError("not connected to UE");
+            return MS::kFailure;
+        }
+        const uint64_t id = levelActors::beginImport();
+        LuvSceneTracker& tracker = LuvSceneTracker::get();
+        if (!tracker.active()) tracker.start();
+        tracker.queueCommand(protocol::CommandKind::ImportSelectedActors, id);
         if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
         setResult(int(id));
         return MS::kSuccess;

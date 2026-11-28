@@ -35,9 +35,10 @@ using u64 = std::uint64_t;
 // Alembic file UE reads itself, at Maya's time). 2.5: camera properties may
 // carry the shutter angle that sets UE's motion blur amount. 2.6: UE's asset
 // picker for levels, textures and Engine Actor assets. 2.7: node flags carry
-// lighting channels.
+// lighting channels. 2.8: level actors (actors of UE's open level that Maya
+// moves through a stand-in node).
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 7;
+inline constexpr u16 kVersionMinor = 8;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -191,6 +192,7 @@ enum class RecordType : u16 {
     CameraProps = 0x41,
     EngineActor = 0x50,
     GpuCache = 0x51,  // 2.4
+    LevelActor = 0x52,  // 2.8
     Command = 0x60,
     // UE -> Maya events (response region)
     TopologyRequest = 0x81,
@@ -201,6 +203,8 @@ enum class RecordType : u16 {
     MaterialInfo = 0x86,  // 1.2
     MaterialList = 0x87,  // 2.2
     AssetPicked = 0x88,   // 2.6
+    LevelActorInfo = 0x89,   // 2.8
+    LevelActorMoved = 0x8A,  // 2.8
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -274,7 +278,7 @@ struct RenderSettingsRecord {
 static_assert(sizeof(RenderSettingsRecord) == 40);
 inline constexpr u32 kRenderSettingsSize10 = 24;  // protocol 1.0 record, without engineWarmupCount
 
-enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4, GpuCache = 5 };
+enum class NodeKind : u32 { Transform = 0, Mesh = 1, Camera = 2, Light = 3, EngineActor = 4, GpuCache = 5, LevelActor = 6 };
 
 // 1.4; older senders write 0.
 enum NodeFlags : u32 {
@@ -458,11 +462,37 @@ struct GpuCacheRecord {
 };
 static_assert(sizeof(GpuCacheRecord) == 32);
 
+// 2.8: a LevelActor node stands for an actor that is already in UE's open
+// level, found by its actor GUID (32 hex digits, as FGuid::ToString()).
+// The node's Transform record moves that actor in the level; UE groups the
+// moves of one drag into one undo step. The actor stays where it is when the
+// node goes away. actorPath (the actor's path name) is for messages only.
+// An actor UE cannot move is answered with a NodeError event. While
+// kLevelActorAnimated is set (the node's placement is keyed), UE leaves the
+// actor where it is and says so with a NodeError event.
+enum LevelActorFlags : u32 {
+    kLevelActorAnimated = 1u << 0,
+};
+
+struct LevelActorRecord {
+    static constexpr RecordType kType = RecordType::LevelActor;
+    RecordHeader header;
+    u64 id;
+    StringRef actorGuid;
+    StringRef actorPath;
+    u32 flags;  // LevelActorFlags
+    u32 pad;
+};
+static_assert(sizeof(LevelActorRecord) == 40);
+
 // ListMaterials (2.2): argument = content folder to search (empty = /Game);
 // UE answers with one MaterialList event.
 // OpenAssetPicker (2.6): argument = what to pick (kAssetKindLevel,
 // kAssetKindTexture or kAssetKindEngineActor), targetId = Maya's pick id; UE
 // answers with an AssetPicked event for that id once the user picks.
+// ImportSelectedActors (2.8): targetId = Maya's pick id; UE answers with one
+// LevelActorInfo event per actor selected in its editor (a Log warning when
+// none is).
 enum class CommandKind : u32 {
     BakeToStaticMesh = 0,
     LoadLevel = 1,
@@ -470,6 +500,7 @@ enum class CommandKind : u32 {
     OpenMaterialPicker = 3,
     ListMaterials = 4,
     OpenAssetPicker = 5,
+    ImportSelectedActors = 6,
 };
 inline constexpr std::string_view kAssetKindLevel = "level";              // UWorld
 inline constexpr std::string_view kAssetKindTexture = "texture";          // UTexture
@@ -606,6 +637,34 @@ struct AssetPickedEvent {
     StringRef path;
 };
 static_assert(sizeof(AssetPickedEvent) == 24);
+
+// UE's answer to Command(ImportSelectedActors), one per selected actor: its
+// GUID, label (outliner name) and path name, its world matrix in Maya's
+// convention, and the box around its components in the actor's own space,
+// in Maya's axes (min > max when the actor has no bounds). Added in 2.8.
+struct LevelActorInfoEvent {
+    static constexpr RecordType kType = RecordType::LevelActorInfo;
+    RecordHeader header;
+    u64 pickId;
+    StringRef actorGuid;
+    StringRef label;
+    StringRef actorPath;
+    Matrix44d world;
+    double boundsMin[3];
+    double boundsMax[3];
+};
+static_assert(sizeof(LevelActorInfoEvent) == 216);
+
+// A LevelActor node's actor was placed by UE rather than by Maya (moved in
+// UE's editor, undone there, or found elsewhere than the node when it was
+// bound): its world matrix in Maya's convention. Added in 2.8.
+struct LevelActorMovedEvent {
+    static constexpr RecordType kType = RecordType::LevelActorMoved;
+    RecordHeader header;
+    u64 id;
+    Matrix44d world;
+};
+static_assert(sizeof(LevelActorMovedEvent) == 144);
 
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;
@@ -983,6 +1042,18 @@ inline bool readParams(const RecordReader& rd, const RecordView& rv, ArrayRef re
         each(static_cast<const Param&>(out));
     }
     return true;
+}
+
+inline bool validLevelActor(const RecordReader& rd, const RecordView& rv) {
+    const auto* r = rv.as<LevelActorRecord>();
+    return r && r->actorGuid.byteLength == 32 && stringInRecord(rd, rv, r->actorGuid) &&
+           stringInRecord(rd, rv, r->actorPath);
+}
+
+inline bool validLevelActorInfo(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<LevelActorInfoEvent>();
+    return e && e->actorGuid.byteLength == 32 && stringInRecord(rd, rv, e->actorGuid) &&
+           stringInRecord(rd, rv, e->label) && stringInRecord(rd, rv, e->actorPath);
 }
 
 inline bool validMaterialSlot(const RecordReader& rd, const RecordView& rv) {

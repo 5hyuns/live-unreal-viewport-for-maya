@@ -554,7 +554,9 @@ void LuvSceneTracker::rebuild() {
 
     for (MItDag it(MItDag::kDepthFirst, MFn::kPluginLocatorNode); !it.isDone(); it.next()) {
         MObject shape = it.currentItem();
-        if (MFnDependencyNode(shape).typeId() != LuvEngineActorNode::kId || !shapesDone.insert(shape)) continue;
+        const MTypeId type = MFnDependencyNode(shape).typeId();
+        const NodeKind kind = type == LuvLevelActorNode::kId ? NodeKind::LevelActor : NodeKind::EngineActor;
+        if ((type != LuvEngineActorNode::kId && type != LuvLevelActorNode::kId) || !shapesDone.insert(shape)) continue;
         MDagPathArray paths;
         MDagPath::getAllPathsTo(shape, paths);
         for (unsigned p = 0; p < paths.length(); ++p) {
@@ -567,7 +569,7 @@ void LuvSceneTracker::rebuild() {
             uint64_t parentId = 0;
             for (auto a = ancestors.rbegin(); a != ancestors.rend(); ++a)
                 parentId = ensureNode(*a, NodeKind::Transform, parentId)->id;
-            ensureNode(path, NodeKind::EngineActor, parentId);
+            ensureNode(path, kind, parentId);
         }
     }
 
@@ -857,6 +859,7 @@ void LuvSceneTracker::prepareMeshes() {
     }
     prepareLights();
     prepareEngineActors();
+    prepareLevelActors();
     prepareGpuCaches();
 }
 
@@ -897,6 +900,44 @@ void LuvSceneTracker::prepareEngineActors() {
         n.actorSend = LuvEngineActorNode::read(n.path.node(), n.actor) &&
                       (fullSync_ || n.upsert || !n.actorSent || !(n.actor == n.sentActor));
     }
+}
+
+void LuvSceneTracker::prepareLevelActors() {
+    for (auto& [key, node] : nodes_) {
+        Node& n = *node;
+        if (n.kind != NodeKind::LevelActor) continue;
+        // Keyed placement: the transform's world matrix follows time.
+        const Node* parent = n.parentIndex >= 0 ? order_[n.parentIndex] : nullptr;
+        n.levelFlags = parent && parent->timeDependent ? u32(kLevelActorAnimated) : 0u;
+        n.levelSend = LuvLevelActorNode::read(n.path.node(), n.level) && n.level.guid.size() == 32 &&
+                      (fullSync_ || n.upsert || !n.levelSent || !(n.level == n.sentLevel) ||
+                       n.levelFlags != n.sentLevelFlags);
+    }
+}
+
+void LuvSceneTracker::writeLevelActorRecords(RecordWriter& w) const {
+    std::vector<const Node*> sending;
+    for (const auto& [key, node] : nodes_)
+        if (node->kind == NodeKind::LevelActor && node->levelSend) sending.push_back(node.get());
+    std::sort(sending.begin(), sending.end(), [](const Node* a, const Node* b) { return a->id < b->id; });
+    for (const Node* n : sending) {
+        auto* r = w.begin<LevelActorRecord>();
+        const StringRef guid = w.appendString(n->level.guid);
+        const StringRef path = w.appendString(n->level.path);
+        if (r) {
+            r->id = n->id;
+            r->actorGuid = guid;
+            r->actorPath = path;
+            r->flags = n->levelFlags;
+        }
+        w.end(r);
+    }
+}
+
+MDagPath LuvSceneTracker::levelActorShape(uint64_t id) const {
+    for (const auto& [key, node] : nodes_)
+        if (node->id == id && node->kind == NodeKind::LevelActor) return node->path;
+    return MDagPath();
 }
 
 void LuvSceneTracker::prepareGpuCaches() {
@@ -1044,6 +1085,7 @@ void LuvSceneTracker::writeRecords(RecordWriter& w) const {
     writeMeshRecords(w);
     writeLightRecords(w);
     writeEngineActorRecords(w);
+    writeLevelActorRecords(w);
     writeGpuCacheRecords(w);
     for (const QueuedCommand& q : commands_) {
         auto* c = w.begin<CommandRecord>();
@@ -1173,6 +1215,13 @@ void LuvSceneTracker::commit() {
         node->actorSend = false;
         node->actorSent = true;
         node->sentActor = node->actor;
+    }
+    for (auto& [key, node] : nodes_) {
+        if (!node->levelSend) continue;
+        node->levelSend = false;
+        node->levelSent = true;
+        node->sentLevel = node->level;
+        node->sentLevelFlags = node->levelFlags;
     }
     for (auto& [key, node] : nodes_) {
         if (!node->cacheSend) continue;
