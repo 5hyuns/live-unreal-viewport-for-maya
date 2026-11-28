@@ -100,6 +100,11 @@ public:
         uint64_t mapShadingHash = 0;      // LuvGeometry::shadingHash of the extraction the map came from
         bool shadingChanged = false;      // a shading group connection changed
         bool edited = false;              // dirty without a time change since the last request
+        // Meshes: the layout of the last full read, used to extract while only
+        // the time changes (see prepareMeshes), and whether the last read
+        // failed on a mesh with faces (it is tried again only after an edit).
+        std::shared_ptr<const LuvGeometryLayout> layout;
+        bool readFailed = false;
         // Lights: the values read by prepareMeshes() and what UE holds.
         LuvLightValues light, sentLight;
         bool lightSend = false;
@@ -143,6 +148,7 @@ public:
     // Mesh frames delivered since the plugin loaded: read through a point map,
     // or extracted.
     unsigned long long meshFramesMapped() const { return meshFramesMapped_; }
+    unsigned long long meshFramesFromLayout() const { return meshFramesFromLayout_; }
     unsigned long long meshFramesExtracted() const { return meshFramesExtracted_; }
 
     // Brings the tracked set and the dirty flags up to date. Call before
@@ -244,6 +250,7 @@ private:
         std::vector<float> positions, normals;  // the frame stream
         uint32_t vertexCount = 0;
         bool throughMap = false;               // read through the node's point map, not extracted
+        bool fromLayout = false;               // extracted with the node's layout, the mesh not asked
         std::unique_ptr<LuvPointMap> builtMap;  // a new point map from this extraction
         bool mapTried = false;                 // a map was attempted (builtMap empty = failed)
         float bboxMin[3] = {}, bboxMax[3] = {};
@@ -298,8 +305,12 @@ private:
     static void onDirtyPlug(MObject& node, MPlug& plug, void* clientData);
     static void onAttributeChanged(MNodeMessage::AttributeMessage msg, MPlug& plug, MPlug& other, void* clientData);
     static bool isStructuralPlug(const MPlug& plug);
-    static bool deformersOnGpu();
+    // The evaluators that change how meshes are read: deformers on the GPU
+    // (points read from the CPU mesh would be stale) and cached playback.
+    static constexpr unsigned kGpuDeformers = 1, kCachedPlayback = 2;
+    static unsigned enabledEvaluators();
     static bool readThroughMap(Node& n, PreparedMesh& p);
+    static bool readWithLayout(Node& n, PreparedMesh& p);
     static void onSlotAttributeChanged(MNodeMessage::AttributeMessage msg, MPlug& plug, MPlug& other, void* clientData);
     void clearSlots();
 
@@ -334,7 +345,7 @@ private:
     std::unordered_set<unsigned> dirtyShapes_, dirtyTransforms_;  // MObjectHandle hash codes
     std::unordered_set<unsigned> shadingChangedShapes_;            // MObjectHandle hash codes
     std::unordered_set<unsigned> editedShapes_;                    // dirty while no time change was pending
-    unsigned long long meshFramesMapped_ = 0, meshFramesExtracted_ = 0;
+    unsigned long long meshFramesMapped_ = 0, meshFramesExtracted_ = 0, meshFramesFromLayout_ = 0;
     std::vector<std::unique_ptr<CallbackTag>> tags_;
     MCallbackIdArray globalCallbacks_, nodeCallbacks_;
     FILE* record_ = nullptr;

@@ -715,7 +715,8 @@ MStatus LuvCommand::doIt(const MArgList& args) {
     if (db.isFlagSet(kVerbose[0])) {
         const LuvSceneTracker& tracker = LuvSceneTracker::get();
         MString counts = MString(" meshFramesMapped=") + std::to_string(tracker.meshFramesMapped()).c_str() +
-                         " meshFramesExtracted=" + std::to_string(tracker.meshFramesExtracted()).c_str();
+                         " meshFramesExtracted=" + std::to_string(tracker.meshFramesExtracted()).c_str() +
+                         " meshFramesFromLayout=" + std::to_string(tracker.meshFramesFromLayout()).c_str();
         if (const ipc::ClientSession* session = connection.session()) {
             const uint32_t pid = session->serverPid();
             std::string project;

@@ -167,6 +167,11 @@ def mesh_frame_counts():
     return int(words["meshFramesMapped"]), int(words["meshFramesExtracted"])
 
 
+def mesh_frames_from_layout():
+    words = dict(w.split("=", 1) for w in cmds.liveUnrealViewport(status=True, verbose=True).split() if "=" in w)
+    return int(words["meshFramesFromLayout"])
+
+
 def make_cube(name="box"):
     transform = cmds.polyCube(name=name, constructionHistory=False)[0]
     return transform, cmds.listRelatives(transform, shapes=True, fullPath=True)[0]
@@ -336,6 +341,53 @@ class PointMapFrames(unittest.TestCase):
                 self.assertAlmostEqual(got, want, delta=1e-4 * ref_area)
         mapped_after, _ = mesh_frame_counts()
         self.assertEqual(mapped_after - mapped_before, 5)
+
+    def assert_frames_match_extraction(self, m, frames):
+        """Steps through `frames`; each request's frame equals a full extraction."""
+        for f in frames:
+            cmds.currentTime(f)
+            r = request()
+            self.assertEqual(r.types, [MESH_FRAME], f)
+            frame = r.frames[m]
+            indices, positions, normals = extracted_arrays(self.shape)
+            self.assertEqual(frame["positions"], positions, f)
+            self.assertEqual(len(frame["normals"]), len(normals))
+            self.assertLess(max(abs(a - b) for a, b in zip(frame["normals"], normals)), 1e-5, f)
+            if frame["flags"] & FRAME_HAS_INDICES:
+                self.assertEqual(frame["index_array"], indices, f)
+
+    def test_cached_playback_reads_with_the_layout(self):
+        # Under cached playback the pose comes from the extractor alone, not
+        # through the map, which would evaluate the mesh's history again.
+        if "cache" not in (cmds.evaluator(query=True, name=True) or []):
+            self.skipTest("no cache evaluator")
+        was = cmds.evaluator(name="cache", query=True, enable=True)
+        cmds.evaluator(name="cache", enable=True)
+        try:
+            m = request().id_of("tubeShape")
+            mapped, extracted_before = mesh_frame_counts()
+            layout = mesh_frames_from_layout()
+            self.assert_frames_match_extraction(m, range(2, 7))
+            self.assertEqual(mesh_frames_from_layout() - layout, 5)
+            self.assertEqual(mesh_frame_counts(), (mapped, extracted_before))
+            # An edit reads the mesh itself again.
+            cmds.setAttr(self.maker + ".subdivisionsAxis", 10)
+            r = request()
+            self.assertIn(MESH_TOPOLOGY, r.types)
+            self.assertEqual(mesh_frame_counts()[1], extracted_before + 1)
+            self.assertEqual(r.frames[m]["positions"], extracted_arrays(self.shape)[1])
+            self.assert_frames_match_extraction(m, [5, 4])
+        finally:
+            cmds.evaluator(name="cache", enable=was)
+
+    def test_smooth_preview_frames_come_from_the_layout(self):
+        # The smoothed result has no map to the cage's points; while only the
+        # time changes it is extracted with the layout of the last read.
+        cmds.setAttr(self.shape + ".displaySmoothMesh", 2)
+        m = request().id_of("tubeShape")
+        layout = mesh_frames_from_layout()
+        self.assert_frames_match_extraction(m, range(2, 7))
+        self.assertEqual(mesh_frames_from_layout() - layout, 5)
 
     def test_shading_changes_extract_again(self):
         r = request()

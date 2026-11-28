@@ -37,6 +37,23 @@ struct LuvGeometrySection {
     uint32_t indexCount = 0;
 };
 
+// What a read learns from the mesh itself (MFnMesh): the shading groups and
+// their faces, the UV and color sets, and the counts the extractor gave for
+// them. While only the time changes, the next pose can be extracted with this
+// instead of asking the mesh again. Under cached playback that matters: any
+// MFnMesh call evaluates the mesh's history again, while the extractor reads
+// the cached result Viewport 2.0 draws.
+struct LuvGeometryLayout {
+    std::vector<LuvGeometrySection> sections;
+    std::vector<std::vector<int>> sectionFaces;  // Maya faces of each section, in order
+    std::vector<bool> wholeMesh;                 // the section holds every face
+    bool hasUvs = false;
+    MString uvSet, uv1Set, colorSet;  // empty = not read
+    uint64_t shadingHash = 0;
+    uint32_t vertexCount = 0;
+    std::vector<uint32_t> primitiveCounts;  // triangles per section
+};
+
 // Where each extracted vertex comes from in the Maya mesh. While the topology
 // stays the same, a new pose can then be read straight from the mesh's own
 // point and normal arrays instead of running the extractor again, which is
@@ -66,6 +83,10 @@ struct LuvPointMap {
 class LuvGeometry {
 public:
     explicit LuvGeometry(const MDagPath& shape);
+    // Extracts with the layout of an earlier read of the same shape, without
+    // asking the mesh for it. Fails (ok() false) when the extractor's counts
+    // differ from the layout's, i.e. the topology changed.
+    LuvGeometry(const MDagPath& shape, std::shared_ptr<const LuvGeometryLayout> layout);
     ~LuvGeometry();
     LuvGeometry(const LuvGeometry&) = delete;
     LuvGeometry& operator=(const LuvGeometry&) = delete;
@@ -75,7 +96,8 @@ public:
 
     uint32_t vertexCount() const { return vertexCount_; }
     uint32_t indexCount() const { return indexCount_; }
-    const std::vector<LuvGeometrySection>& sections() const { return sections_; }
+    const std::vector<LuvGeometrySection>& sections() const { return layout_->sections; }
+    std::shared_ptr<const LuvGeometryLayout> layout() const { return layout_; }
 
     // Object-space bounding box of the shape.
     void bounds(float outMin[3], float outMax[3]) const { bounds(shape_, outMin, outMax); }
@@ -89,8 +111,8 @@ public:
     // one in the mesh's list; colors (float[4], Maya's values) come from the
     // current color set, and only while the shape displays its colors, as
     // Maya's own viewport does.
-    bool hasUv1() const { return hasUv1_; }
-    bool hasColors() const { return hasColors_; }
+    bool hasUv1() const { return uv1Desc_ != nullptr; }
+    bool hasColors() const { return colorDesc_ != nullptr; }
     bool writeUv1(float* dst) const;
     bool writeColors(float* dst) const;
 
@@ -117,7 +139,7 @@ public:
     // Hash of which shading group each face uses. Face sets can change
     // without touching the shape itself (with construction history they live
     // upstream), so an edit is checked against this.
-    uint64_t shadingHash() const { return shadingHash_; }
+    uint64_t shadingHash() const { return layout_->shadingHash; }
     static uint64_t shadingHash(const MDagPath& shape);
     // True when the mesh still has the topology `map` was built from.
     // Counting the normals makes Maya compute them; a map with its own
@@ -145,18 +167,15 @@ public:
 
 private:
     bool fail(const MString& message);
+    // Builds the extractor for layout_ and reads its counts.
+    bool extract();
 
     MDagPath shape_;
     bool ok_ = false;
     MString error_;
-    bool hasUvs_ = false;
-    bool hasUv1_ = false;
-    bool hasColors_ = false;
     uint32_t vertexCount_ = 0;
     uint32_t indexCount_ = 0;
-    uint64_t shadingHash_ = 0;
-    std::vector<LuvGeometrySection> sections_;
-    std::vector<std::vector<int>> sectionFaces_;  // Maya faces of each section, in order
+    std::shared_ptr<const LuvGeometryLayout> layout_;
     std::unique_ptr<MHWRender::MGeometryRequirements> requirements_;
     std::unique_ptr<MHWRender::MVertexBufferDescriptor> positionDesc_, normalDesc_, uvDesc_, uv1Desc_,
         colorDesc_;

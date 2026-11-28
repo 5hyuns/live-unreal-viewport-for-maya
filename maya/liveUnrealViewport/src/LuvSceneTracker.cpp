@@ -772,16 +772,33 @@ void LuvSceneTracker::prepareMeshes() {
     }
     // Points read from the CPU mesh would be stale while deformers run on
     // the GPU, so then every mesh is extracted.
-    const bool gpuDeformers = deformersOnGpu();
+    const unsigned evaluators = enabledEvaluators();
+    const bool gpuDeformers = (evaluators & kGpuDeformers) != 0;
+    const bool cachedPlayback = (evaluators & kCachedPlayback) != 0;
     for (auto& [key, node] : nodes_) {
         Node& n = *node;
         if (n.kind != NodeKind::Mesh) continue;
         if (!fullSync_ && !n.geometryDirty && !n.topologyRequested && n.topologySent) continue;
+        // A mesh that could not be read is tried again after an edit, not on
+        // every frame.
+        if (n.readFailed && !fullSync_ && !n.edited && !n.shadingChanged && !n.topologyRequested) continue;
         PreparedMesh p;
         p.node = &n;
-        const bool mapUsable = !fullSync_ && n.topologySent && !n.topologyRequested && !n.shadingChanged &&
-                               !gpuDeformers && n.pointMap.valid() && !n.mapIndices.empty() &&
-                               n.sentTopologyHash == n.mapTopologyHash &&
+        const bool kept = !fullSync_ && n.topologySent && !n.topologyRequested && !n.shadingChanged;
+        const bool mapPossible = kept && !gpuDeformers && n.pointMap.valid() && !n.mapIndices.empty() &&
+                                 n.sentTopologyHash == n.mapTopologyHash;
+        // While only the time changes, the layout of the last read lets the
+        // extractor alone read the pose. Under cached playback that beats the
+        // map, which asks the mesh and so evaluates its history again; without
+        // it the map is cheaper, and the layout serves meshes that have none
+        // (Smooth Mesh Preview, GPU deformers).
+        if (kept && !n.edited && n.layout && (cachedPlayback || !mapPossible) && readWithLayout(n, p)) {
+            prepared_.push_back(std::move(p));
+            continue;
+        }
+        p = PreparedMesh{};
+        p.node = &n;
+        const bool mapUsable = mapPossible &&
                                LuvGeometry::pointMapHolds(
                                    n.path, n.pointMap, n.edited || n.pointMap.normalRule == LuvPointMap::NormalRule::Maya) &&
                                (!n.edited || LuvGeometry::shadingHash(n.path) == n.mapShadingHash);
@@ -792,9 +809,17 @@ void LuvSceneTracker::prepareMeshes() {
         }
         p = PreparedMesh{};
         p.node = &n;
+        // An empty mesh sends nothing; UE keeps an empty component. It is
+        // told apart before building an extractor, which costs more on it.
+        MStatus status;
+        MFnMesh mesh(n.path, &status);
+        if (status && mesh.numPolygons() == 0) {
+            n.readFailed = false;
+            continue;
+        }
         p.geometry = std::make_unique<LuvGeometry>(n.path);
         const LuvGeometry& g = *p.geometry;
-        // An empty or unreadable mesh sends nothing; UE keeps an empty component.
+        n.readFailed = !g.ok();
         if (!g.ok() || g.vertexCount() == 0 || g.indexCount() == 0) continue;
         const size_t v = g.vertexCount();
         p.vertexCount = g.vertexCount();
@@ -803,8 +828,10 @@ void LuvSceneTracker::prepareMeshes() {
         p.positions.resize(v * 3);
         p.normals.resize(v * 3);
         if (!g.writeUv0(p.uv0.data()) || !g.writeIndices(p.indices.data()) || !g.writePositions(p.positions.data()) ||
-            !g.writeNormals(p.normals.data()))
+            !g.writeNormals(p.normals.data())) {
+            n.readFailed = true;
             continue;
+        }
         if (g.hasUv1()) {
             p.uv1.resize(v * 2);
             if (!g.writeUv1(p.uv1.data())) p.uv1.clear();
@@ -877,16 +904,54 @@ void LuvSceneTracker::prepareMeshes() {
     prepareGpuCaches();
 }
 
-bool LuvSceneTracker::deformersOnGpu() {
-    // Without the GPU override's plugin the evaluator is not registered, and
-    // asking for it by name would print a warning on every request.
-    MStringArray names;
-    MGlobal::executeCommand("evaluator -query -name", names);
-    bool registered = false;
-    for (unsigned i = 0; i < names.length() && !registered; ++i) registered = names[i] == "deformer";
-    int enabled = 0;
-    if (registered) MGlobal::executeCommand("evaluator -query -name \"deformer\" -enable", enabled);
-    return enabled != 0;
+unsigned LuvSceneTracker::enabledEvaluators() {
+    // Asked through Python: the MEL form of this query returns 0 or 1 at
+    // random. An evaluator whose plugin is not loaded is not registered, and
+    // asking for it by name would print a warning, so only registered ones
+    // are asked.
+    int bits = 0;
+    MGlobal::executePythonCommand(
+        "(lambda c: sum(bit for bit, name in ((1, 'deformer'), (2, 'cache')) "
+        "if name in (c.evaluator(query=True, name=True) or []) "
+        "and c.evaluator(name=name, query=True, enable=True)))(__import__('maya.cmds').cmds)",
+        bits);
+    return unsigned(bits);
+}
+
+bool LuvSceneTracker::readWithLayout(Node& n, PreparedMesh& p) {
+    p.geometry = std::make_unique<LuvGeometry>(n.path, n.layout);
+    const LuvGeometry& g = *p.geometry;
+    if (!g.ok() || g.vertexCount() == 0 || g.indexCount() == 0) return false;
+    const size_t v = g.vertexCount();
+    p.vertexCount = g.vertexCount();
+    p.uv0.resize(v * 2);
+    p.indices.resize(g.indexCount());
+    p.positions.resize(v * 3);
+    p.normals.resize(v * 3);
+    if (g.hasUv1()) p.uv1.resize(v * 2);
+    if (g.hasColors()) p.colors.resize(v * 4);
+    if (!g.writeUv0(p.uv0.data()) || !g.writeIndices(p.indices.data()) || !g.writePositions(p.positions.data()) ||
+        !g.writeNormals(p.normals.data()) || (g.hasUv1() && !g.writeUv1(p.uv1.data())) ||
+        (g.hasColors() && !g.writeColors(p.colors.data())))
+        return false;
+    p.topologyHash = LuvGeometry::topologyHash(g.vertexCount(), g.sections(), p.uv0.data(),
+                                               p.uv1.empty() ? nullptr : p.uv1.data(),
+                                               p.colors.empty() ? nullptr : p.colors.data());
+    // A new topology goes through a full read, which also renews the map.
+    if (p.topologyHash != n.sentTopologyHash) return false;
+    p.indicesHash = LuvGeometry::hashBytes(p.indices.data(), p.indices.size() * sizeof(uint32_t));
+    p.sendIndices = p.indicesHash != n.sentIndicesHash;
+    // From the points, not the shape's bounding box, which asks the mesh.
+    for (int a = 0; a < 3; ++a) p.bboxMin[a] = p.bboxMax[a] = p.positions[a];
+    for (size_t i = 0; i < v; ++i)
+        for (int a = 0; a < 3; ++a) {
+            const float x = p.positions[3 * i + a];
+            p.bboxMin[a] = std::min(p.bboxMin[a], x);
+            p.bboxMax[a] = std::max(p.bboxMax[a], x);
+        }
+    p.colorsOverwrite = !p.colors.empty() && colorsOverwrite(n.path);
+    p.fromLayout = true;
+    return true;
 }
 
 bool LuvSceneTracker::readThroughMap(Node& n, PreparedMesh& p) {
@@ -1195,7 +1260,8 @@ void LuvSceneTracker::commit() {
     removed_.clear();
     for (auto& [key, node] : nodes_) {
         node->delivered = true;
-        node->upsert = node->transformDirty = node->geometryDirty = false;
+        node->upsert = node->transformDirty = node->geometryDirty = node->edited = false;
+        if (node->readFailed) node->shadingChanged = false;  // tried with it already
     }
     for (PreparedMesh& p : prepared_) {
         Node& n = *p.node;
@@ -1203,9 +1269,9 @@ void LuvSceneTracker::commit() {
         n.topologyRequested = false;
         n.sentTopologyHash = p.topologyHash;
         n.sentIndicesHash = p.indicesHash;
-        ++(p.throughMap ? meshFramesMapped_ : meshFramesExtracted_);
-        n.edited = false;
+        ++(p.throughMap ? meshFramesMapped_ : p.fromLayout ? meshFramesFromLayout_ : meshFramesExtracted_);
         if (p.geometry) {
+            n.layout = p.geometry->layout();
             n.shadingChanged = false;
             n.slotIds.clear();
             for (const LuvGeometrySection& s : p.geometry->sections())

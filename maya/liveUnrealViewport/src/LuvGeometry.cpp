@@ -96,81 +96,111 @@ LuvGeometry::LuvGeometry(const MDagPath& shape) : shape_(shape) {
         fail("not a mesh");
         return;
     }
+    auto layout = std::make_shared<LuvGeometryLayout>();
 
     // Faces per shading group, in the order Maya lists the groups; faces
     // with no group form a last section with slot id 0.
     MObjectArray shaders;
     MIntArray faceShader;
     mesh.getConnectedShaders(shape_.instanceNumber(), shaders, faceShader);
-    shadingHash_ = hashShading(shaders, faceShader);
+    layout->shadingHash = hashShading(shaders, faceShader);
     const int groupCount = static_cast<int>(shaders.length());
     std::vector<MIntArray> facesOf(groupCount + 1);
     for (unsigned f = 0; f < faceShader.length(); ++f) {
         int g = faceShader[f];
         facesOf[(g >= 0 && g < groupCount) ? g : groupCount].append(static_cast<int>(f));
     }
-
-    requirements_ = std::make_unique<MGeometryRequirements>();
-    positionDesc_ = std::make_unique<MVertexBufferDescriptor>("", MGeometry::kPosition, MGeometry::kFloat, 3);
-    normalDesc_ = std::make_unique<MVertexBufferDescriptor>("", MGeometry::kNormal, MGeometry::kFloat, 3);
-    requirements_->addVertexRequirement(*positionDesc_);
-    requirements_->addVertexRequirement(*normalDesc_);
-    hasUvs_ = mesh.numUVs() > 0;
-    if (hasUvs_) {
-        MString uvSet = mesh.currentUVSetName();
-        uvDesc_ = std::make_unique<MVertexBufferDescriptor>(uvSet, MGeometry::kTexture, MGeometry::kFloat, 2);
-        requirements_->addVertexRequirement(*uvDesc_);
-        const MString uv1 = uv1SetOf(mesh);
-        if (uv1.length()) {
-            uv1Desc_ = std::make_unique<MVertexBufferDescriptor>(uv1, MGeometry::kTexture, MGeometry::kFloat, 2);
-            requirements_->addVertexRequirement(*uv1Desc_);
-            hasUv1_ = true;
-        }
+    layout->hasUvs = mesh.numUVs() > 0;
+    if (layout->hasUvs) {
+        layout->uvSet = mesh.currentUVSetName();
+        layout->uv1Set = uv1SetOf(mesh);
     }
-    const MString colorSet = displayedColorSetOf(mesh);
-    if (colorSet.length()) {
-        colorDesc_ = std::make_unique<MVertexBufferDescriptor>(colorSet, MGeometry::kColor, MGeometry::kFloat, 4);
-        requirements_->addVertexRequirement(*colorDesc_);
-        hasColors_ = true;
-    }
+    layout->colorSet = displayedColorSetOf(mesh);
 
     const unsigned faceCount = faceShader.length();
     for (int g = 0; g <= groupCount; ++g) {
         if (facesOf[g].length() == 0) continue;
-        MObject component;  // null = the whole mesh
-        if (facesOf[g].length() != faceCount) {
-            MFnSingleIndexedComponent fnComp;
-            component = fnComp.create(MFn::kMeshPolygonComponent);
-            fnComp.addElements(facesOf[g]);
-        }
         LuvGeometrySection section;
         if (g < groupCount) {
             section.shadingGroup = shaders[g];
             section.materialSlotId = slotIdOf(shaders[g]);
         }
-        sections_.push_back(section);
-        sectionFaces_.emplace_back(&facesOf[g][0], &facesOf[g][0] + facesOf[g].length());
+        layout->sections.push_back(section);
+        layout->sectionFaces.emplace_back(&facesOf[g][0], &facesOf[g][0] + facesOf[g].length());
+        layout->wholeMesh.push_back(facesOf[g].length() == faceCount);
+    }
+    layout_ = layout;
+    if (!extract()) return;
+    layout->vertexCount = vertexCount_;
+    layout->primitiveCounts = primitiveCounts_;
+    uint32_t first = 0;
+    for (size_t i = 0; i < layout->sections.size(); ++i) {
+        layout->sections[i].firstIndex = first;
+        layout->sections[i].indexCount = primitiveCounts_[i] * 3;
+        first += primitiveCounts_[i] * 3;
+    }
+    ok_ = true;
+}
+
+LuvGeometry::LuvGeometry(const MDagPath& shape, std::shared_ptr<const LuvGeometryLayout> layout)
+    : shape_(shape), layout_(std::move(layout)) {
+    if (!layout_ || layout_->sections.empty() || layout_->primitiveCounts.size() != layout_->sections.size()) {
+        fail("no layout");
+        return;
+    }
+    if (!extract()) return;
+    if (vertexCount_ != layout_->vertexCount || primitiveCounts_ != layout_->primitiveCounts) {
+        fail("the mesh no longer has this layout");
+        return;
+    }
+    ok_ = true;
+}
+
+bool LuvGeometry::extract() {
+    const LuvGeometryLayout& layout = *layout_;
+    requirements_ = std::make_unique<MGeometryRequirements>();
+    positionDesc_ = std::make_unique<MVertexBufferDescriptor>("", MGeometry::kPosition, MGeometry::kFloat, 3);
+    normalDesc_ = std::make_unique<MVertexBufferDescriptor>("", MGeometry::kNormal, MGeometry::kFloat, 3);
+    requirements_->addVertexRequirement(*positionDesc_);
+    requirements_->addVertexRequirement(*normalDesc_);
+    if (layout.hasUvs) {
+        uvDesc_ = std::make_unique<MVertexBufferDescriptor>(layout.uvSet, MGeometry::kTexture, MGeometry::kFloat, 2);
+        requirements_->addVertexRequirement(*uvDesc_);
+        if (layout.uv1Set.length()) {
+            uv1Desc_ =
+                std::make_unique<MVertexBufferDescriptor>(layout.uv1Set, MGeometry::kTexture, MGeometry::kFloat, 2);
+            requirements_->addVertexRequirement(*uv1Desc_);
+        }
+    }
+    if (layout.colorSet.length()) {
+        colorDesc_ = std::make_unique<MVertexBufferDescriptor>(layout.colorSet, MGeometry::kColor, MGeometry::kFloat, 4);
+        requirements_->addVertexRequirement(*colorDesc_);
+    }
+    for (size_t i = 0; i < layout.sections.size(); ++i) {
+        MObject component;  // null = the whole mesh
+        if (!layout.wholeMesh[i]) {
+            MFnSingleIndexedComponent fnComp;
+            component = fnComp.create(MFn::kMeshPolygonComponent);
+            const std::vector<int>& faces = layout.sectionFaces[i];
+            MIntArray elements(faces.data(), static_cast<unsigned>(faces.size()));
+            fnComp.addElements(elements);
+        }
         indexDescs_.push_back(std::make_unique<MIndexBufferDescriptor>(MIndexBufferDescriptor::kTriangle, MString(),
                                                                          MGeometry::kTriangles, 0, component));
         requirements_->addIndexingRequirement(*indexDescs_.back());
     }
 
+    MStatus status;
     extractor_ = std::make_unique<MGeometryExtractor>(*requirements_, shape_, kPolyGeom_Normal, &status);
-    if (!status) {
-        fail("geometry extraction failed");
-        return;
-    }
+    if (!status) return fail("geometry extraction failed");
     vertexCount_ = extractor_->vertexCount();
-    uint32_t first = 0;
-    for (size_t i = 0; i < sections_.size(); ++i) {
-        uint32_t triangles = extractor_->primitiveCount(*indexDescs_[i]);
+    indexCount_ = 0;
+    for (size_t i = 0; i < layout.sections.size(); ++i) {
+        const uint32_t triangles = extractor_->primitiveCount(*indexDescs_[i]);
         primitiveCounts_.push_back(triangles);
-        sections_[i].firstIndex = first;
-        sections_[i].indexCount = triangles * 3;
-        first += triangles * 3;
+        indexCount_ += triangles * 3;
     }
-    indexCount_ = first;
-    ok_ = true;
+    return true;
 }
 
 LuvGeometry::~LuvGeometry() = default;
@@ -191,9 +221,9 @@ void LuvGeometry::bounds(const MDagPath& shape, float outMin[3], float outMax[3]
 
 bool LuvGeometry::writeIndices(uint32_t* dst) const {
     if (!ok_) return false;
-    for (size_t i = 0; i < sections_.size(); ++i) {
+    for (size_t i = 0; i < layout_->sections.size(); ++i) {
         const uint32_t triangles = primitiveCounts_[i];
-        uint32_t* out = dst + sections_[i].firstIndex;
+        uint32_t* out = dst + layout_->sections[i].firstIndex;
         // The extractor may want a larger buffer than the triangles need.
         const unsigned minimum = MGeometryExtractor::minimumBufferSize(triangles, MGeometry::kTriangles);
         if (minimum <= triangles * 3) {
@@ -209,7 +239,7 @@ bool LuvGeometry::writeIndices(uint32_t* dst) const {
 
 bool LuvGeometry::writeUv0(float* dst) const {
     if (!ok_) return false;
-    if (!hasUvs_) {
+    if (!uvDesc_) {
         std::memset(dst, 0, size_t(vertexCount_) * 2 * sizeof(float));
         return true;
     }
@@ -217,11 +247,11 @@ bool LuvGeometry::writeUv0(float* dst) const {
 }
 
 bool LuvGeometry::writeUv1(float* dst) const {
-    return ok_ && hasUv1_ && extractor_->populateVertexBuffer(dst, vertexCount_, *uv1Desc_) == MS::kSuccess;
+    return ok_ && uv1Desc_ && extractor_->populateVertexBuffer(dst, vertexCount_, *uv1Desc_) == MS::kSuccess;
 }
 
 bool LuvGeometry::writeColors(float* dst) const {
-    return ok_ && hasColors_ && extractor_->populateVertexBuffer(dst, vertexCount_, *colorDesc_) == MS::kSuccess;
+    return ok_ && colorDesc_ && extractor_->populateVertexBuffer(dst, vertexCount_, *colorDesc_) == MS::kSuccess;
 }
 
 bool LuvGeometry::writePositions(float* dst) const {
@@ -428,11 +458,12 @@ bool LuvGeometry::buildPointMap(const uint32_t* indices, const float* positions,
     LuvPointMap map;
     map.vertexIds.assign(vertexCount_, kNone);
     map.normalIds.assign(vertexCount_, kNone);
-    for (size_t s = 0; s < sections_.size(); ++s) {
-        const uint32_t* tri = indices + sections_[s].firstIndex;
-        const uint32_t* end = tri + sections_[s].indexCount;
+    const std::vector<LuvGeometrySection>& sections = layout_->sections;
+    for (size_t s = 0; s < sections.size(); ++s) {
+        const uint32_t* tri = indices + sections[s].firstIndex;
+        const uint32_t* end = tri + sections[s].indexCount;
         // The extractor writes each face's triangles together, faces in order.
-        for (int f : sectionFaces_[s]) {
+        for (int f : layout_->sectionFaces[s]) {
             const int n = counts[unsigned(f)];
             if (n < 3) continue;
             const uint32_t faceIndices = uint32_t(n - 2) * 3;
