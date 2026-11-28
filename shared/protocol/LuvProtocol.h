@@ -36,9 +36,10 @@ using u64 = std::uint64_t;
 // carry the shutter angle that sets UE's motion blur amount. 2.6: UE's asset
 // picker for levels, textures and Engine Actor assets. 2.7: node flags carry
 // lighting channels. 2.8: level actors (actors of UE's open level that Maya
-// moves through a stand-in node).
+// moves through a stand-in node). 2.9: Maya's scene save saves the level
+// actors Maya moved in UE.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 8;
+inline constexpr u16 kVersionMinor = 9;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -209,6 +210,7 @@ enum class RecordType : u16 {
     LevelActorListDone = 0x8C,  // 2.8
     LevelActorPick = 0x8D,      // 2.8
     LevelActorPickDone = 0x8E,  // 2.8
+    LevelActorsSaved = 0x8F,    // 2.9
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -516,6 +518,7 @@ enum class CommandKind : u32 {
     OpenAssetPicker = 5,
     ImportSelectedActors = 6,
     PickLevelActors = 7,
+    SaveLevelActors = 8,  // 2.9
 };
 inline constexpr std::string_view kAssetKindLevel = "level";              // UWorld
 inline constexpr std::string_view kAssetKindTexture = "texture";          // UTexture
@@ -723,6 +726,27 @@ struct LevelActorPickDoneEvent {
     u32 reserved;
 };
 static_assert(sizeof(LevelActorPickDoneEvent) == 24);
+
+// Command(SaveLevelActors) asks UE to save the packages of the level actors
+// Maya moved (an actor's own package in a level with one file per actor, the
+// level's otherwise) that hold unsaved changes; targetId is Maya's number
+// for the save. UE answers with this event: how many packages it saved and
+// could not save, how long that took, the saved package names and the
+// messages (why a package was not saved, other changes saved with it), each
+// list one item per line. Actors not saved stay on UE's list for the next
+// save. Added in 2.9.
+struct LevelActorsSavedEvent {
+    static constexpr RecordType kType = RecordType::LevelActorsSaved;
+    RecordHeader header;
+    u64 saveId;
+    u32 saved;
+    u32 failed;
+    float elapsedMs;
+    u32 reserved;
+    StringRef packages;
+    StringRef messages;
+};
+static_assert(sizeof(LevelActorsSavedEvent) == 48);
 
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;
@@ -1123,6 +1147,11 @@ inline bool validLevelActorRemoved(const RecordReader& rd, const RecordView& rv)
 inline bool validLevelActorPick(const RecordReader& rd, const RecordView& rv) {
     const auto* e = rv.as<LevelActorPickEvent>();
     return e && e->actorGuid.byteLength == 32 && stringInRecord(rd, rv, e->actorGuid);
+}
+
+inline bool validLevelActorsSaved(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<LevelActorsSavedEvent>();
+    return e && stringInRecord(rd, rv, e->packages) && stringInRecord(rd, rv, e->messages);
 }
 
 inline bool validMaterialSlot(const RecordReader& rd, const RecordView& rv) {

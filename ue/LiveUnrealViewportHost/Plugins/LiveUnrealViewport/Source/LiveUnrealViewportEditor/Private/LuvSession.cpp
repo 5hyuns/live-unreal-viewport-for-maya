@@ -579,6 +579,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	FString LevelPath;
 	int32 CameraPulls = 0;
 	TArray<uint64> ActorImports;
+	TArray<uint64> LevelSaves;  // SaveLevelActors save ids
 	TArray<TPair<uint64, FString>> ActorPicks;
 	View.Seq = Header->seq;
 	bLevelListPieceOut = false;  // a new request: Maya took the events posted before it
@@ -648,6 +649,10 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			else if (C->command == uint32(CommandKind::ImportSelectedActors))
 			{
 				ActorImports.Add(C->targetId);
+			}
+			else if (C->command == uint32(CommandKind::SaveLevelActors))
+			{
+				LevelSaves.Add(C->targetId);  // after this request's moves
 			}
 			else if (C->command == uint32(CommandKind::PickLevelActors))
 			{
@@ -753,6 +758,10 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			}
 		}
 		PostLevelActorEvents(LevelOut, Imports);
+	}
+	for (uint64 SaveId : LevelSaves)
+	{
+		PostLevelSave(SaveId, FLuvLevelActors::SaveMoved());
 	}
 	for (uint64 Id : BakeIds)
 	{
@@ -994,6 +1003,34 @@ void FLuvSession::PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 			}
 			W.end(E);
 		}
+	});
+}
+
+void FLuvSession::PostLevelSave(uint64 SaveId, const FLuvLevelActors::FSaveResult& Result)
+{
+	for (const FString& Message : Result.Messages)
+	{
+		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("save with Maya's scene: %s"), *Message);
+	}
+	if (!Server)
+	{
+		return;
+	}
+	Server->postEvents([SaveId, &Result](RecordWriter& W)
+	{
+		LevelActorsSavedEvent* E = W.begin<LevelActorsSavedEvent>();
+		const StringRef Packages = W.appendString(ToUtf8(FString::Join(Result.Saved, TEXT("\n"))));
+		const StringRef Messages = W.appendString(ToUtf8(FString::Join(Result.Messages, TEXT("\n"))));
+		if (E)
+		{
+			E->saveId = SaveId;
+			E->saved = uint32(Result.Saved.Num());
+			E->failed = uint32(Result.Failed);
+			E->elapsedMs = float(Result.Seconds * 1000.0);
+			E->packages = Packages;
+			E->messages = Messages;
+		}
+		W.end(E);
 	});
 }
 

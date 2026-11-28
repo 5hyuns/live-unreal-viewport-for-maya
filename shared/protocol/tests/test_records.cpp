@@ -907,3 +907,38 @@ TEST_CASE("records: LevelActor and its events round-trip; a GUID of the wrong le
     CHECK(pd->count == 1);
     CHECK_FALSE(rd.next(rv));
 }
+
+TEST_CASE("records: LevelActorsSaved round-trips; a list outside the record fails it") {
+    auto block = makeBlock(4096);
+    RecordWriter w(block.data(), u32(block.size()), 0);
+    auto* e = w.begin<LevelActorsSavedEvent>();
+    REQUIRE(e);
+    e->saveId = 3;
+    e->saved = 2;
+    e->failed = 1;
+    e->elapsedMs = 120.5f;
+    e->packages = w.appendString("/Game/Maps/L_Set\n/Game/__ExternalActors__/Maps/L_World/A/B/XYZ");
+    e->messages = w.appendString("/Game/Maps/L_Old: the file is read-only");
+    w.end(e);
+    REQUIRE(w.ok());
+
+    RecordReader rd(block.data(), w.used(), 0, w.recordCount());
+    RecordView rv;
+    REQUIRE(rd.next(rv));
+    const auto* s = rv.as<LevelActorsSavedEvent>();
+    REQUIRE(s);
+    CHECK(validLevelActorsSaved(rd, rv));
+    CHECK(s->saveId == 3);
+    CHECK(s->saved == 2);
+    CHECK(s->failed == 1);
+    CHECK(s->elapsedMs == 120.5f);
+    std::string_view packages, messages;
+    REQUIRE(rd.string(s->packages, packages));
+    REQUIRE(rd.string(s->messages, messages));
+    CHECK(packages == "/Game/Maps/L_Set\n/Game/__ExternalActors__/Maps/L_World/A/B/XYZ");
+    CHECK(messages == "/Game/Maps/L_Old: the file is read-only");
+
+    auto* bad = const_cast<LevelActorsSavedEvent*>(s);
+    bad->messages.offset = 1u << 20;
+    CHECK_FALSE(validLevelActorsSaved(rd, rv));
+}

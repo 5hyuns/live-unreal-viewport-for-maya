@@ -12,6 +12,7 @@
 #include "LuvCameraPull.h"
 #include "LuvLevelActorNode.h"
 #include "LuvLevelPick.h"
+#include "LuvLevelSave.h"
 #include "LuvMaterialAttrs.h"
 #include "LuvSceneTracker.h"
 #include "LuvViewWriter.h"
@@ -112,6 +113,12 @@ void readUeEvents(ipc::ClientSession& client) {
                 levelPick::onPickHit(hit->pickId, std::string(guid), hit->hit);
         } else if (const auto* picked = rv.as<LevelActorPickDoneEvent>()) {
             levelPick::onPickDone(picked->pickId, picked->count);
+        } else if (const auto* saved = rv.as<LevelActorsSavedEvent>()) {
+            std::string_view packages, messages;
+            if (validLevelActorsSaved(rd, rv) && rd.string(saved->packages, packages) &&
+                rd.string(saved->messages, messages))
+                levelSave::onSaved(saved->saveId, saved->saved, saved->failed, saved->elapsedMs, std::string(packages),
+                                   std::string(messages));
         } else if (const auto* moved = rv.as<LevelActorMovedEvent>()) {
             levelActors::onMoved(LuvSceneTracker::get().levelActorShape(moved->id), moved->world.m);
         } else if (const auto* err = rv.as<NodeErrorEvent>()) {

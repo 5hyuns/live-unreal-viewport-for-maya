@@ -129,6 +129,54 @@ bool FLuvLevelActorsDragTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvLevelActorsSaveTest, "LiveUnrealViewport.LevelActors.SaveMovedActors", LUV_TEST_FLAGS)
+bool FLuvLevelActorsSaveTest::RunTest(const FString&)
+{
+	using namespace LuvLevelActorsTestHelpers;
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	if (!TestNotNull(TEXT("editor world"), World))
+	{
+		return false;
+	}
+	FLuvLevelActors::ForgetMoved();
+	AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("actor"), Actor))
+	{
+		return false;
+	}
+	Actor->GetRootComponent()->SetMobility(EComponentMobility::Movable);
+	const FString Guid = Actor->GetActorGuid().ToString(EGuidFormats::Digits);
+	FLuvLevelActors Level;
+	FLuvLevelActors::FOut Out;
+	Level.Update(World, {Node(Guid, FVector::ZeroVector)}, nullptr, 0.0, Out);  // bound: not a move
+	TestEqual(TEXT("binding is not a move"), FLuvLevelActors::NumMovedUnsaved(), 0);
+	Level.Update(World, {Node(Guid, FVector(200, 0, 0))}, nullptr, 0.1, Out);
+	Level.Update(World, {Node(Guid, FVector(250, 0, 0))}, nullptr, 0.2, Out);
+	TestEqual(TEXT("one actor moved from Maya"), FLuvLevelActors::NumMovedUnsaved(), 1);
+	Level.Reset();  // a disconnect keeps the list
+	TestEqual(TEXT("kept after a disconnect"), FLuvLevelActors::NumMovedUnsaved(), 1);
+
+	// The test editor's level was never saved: nothing is written, no dialog,
+	// and the actor waits for the next save.
+	const UPackage* Package = Actor->GetPackage();
+	TestTrue(TEXT("level dirty after the move"), Package && Package->IsDirty());
+	const FLuvLevelActors::FSaveResult Unsaved = FLuvLevelActors::SaveMoved();
+	TestEqual(TEXT("unsaved level: none saved"), Unsaved.Saved.Num(), 0);
+	TestEqual(TEXT("unsaved level: one failed"), Unsaved.Failed, 1);
+	TestTrue(TEXT("unsaved level: says why"),
+		Unsaved.Messages.Num() == 1 && Unsaved.Messages[0].Contains(TEXT("never saved")));
+	TestEqual(TEXT("still waiting"), FLuvLevelActors::NumMovedUnsaved(), 1);
+
+	// A deleted actor leaves the list without a message.
+	World->DestroyActor(Actor);
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	const FLuvLevelActors::FSaveResult Gone = FLuvLevelActors::SaveMoved();
+	TestEqual(TEXT("deleted: none saved"), Gone.Saved.Num(), 0);
+	TestEqual(TEXT("deleted: none failed"), Gone.Failed, 0);
+	TestEqual(TEXT("deleted: list empty"), FLuvLevelActors::NumMovedUnsaved(), 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvLevelActorsMatrixTest, "LiveUnrealViewport.LevelActors.MatrixToMaya", LUV_TEST_FLAGS)
 bool FLuvLevelActorsMatrixTest::RunTest(const FString&)
 {

@@ -229,6 +229,15 @@ class LiveModel(object):
         return cmds.liveUnrealViewport(showNotSent=bool(on))
 
     @staticmethod
+    def save_level_with_scene():
+        """Whether saving the Maya scene also saves the level actors moved from Maya in UE."""
+        return not cmds.optionVar(exists="luvSaveLevelWithScene") or bool(cmds.optionVar(query="luvSaveLevelWithScene"))
+
+    @staticmethod
+    def set_save_level_with_scene(on):
+        return cmds.liveUnrealViewport(saveLevelWithScene=bool(on))
+
+    @staticmethod
     def select_not_sent(paths):
         """Selects the given items in Maya (their transforms)."""
         targets = []
@@ -484,6 +493,10 @@ def _window_class():
             scene.form.addRow(self.lights)
             scene.form.addRow("Light intensity", self.scale)
             scene.form.addRow("UE level", level_row)
+            self.save_level = QtWidgets.QCheckBox("Save UE level with Maya scene")
+            self.save_level.setToolTip("Saving the Maya scene also saves, in UE, the level actors moved from Maya")
+            self.save_level.toggled.connect(self._save_level_with_scene)
+            scene.form.addRow(self.save_level)
 
             self.output.currentIndexChanged.connect(lambda i: self._set("outputMode", i))
             self.screen.editingFinished.connect(lambda: self._set("screenPercentage", self.screen.value()))
@@ -630,6 +643,7 @@ def _window_class():
             self.engine.setValue(m.setting("engineWarmup"))
             self.level.setText(m.level())
             self.not_sent_show.setChecked(m.show_not_sent())
+            self.save_level.setChecked(m.save_level_with_scene())
             self._not_sent = None
             self._loading = False
             self.update_state()
@@ -719,6 +733,10 @@ def _window_class():
         def _show_not_sent(self, on):
             if not self._loading:
                 self.model.set_show_not_sent(on)
+
+        def _save_level_with_scene(self, on):
+            if not self._loading:
+                self.model.set_save_level_with_scene(on)
 
         def _open_level(self):
             self.model.load_level(self.level.text().strip())

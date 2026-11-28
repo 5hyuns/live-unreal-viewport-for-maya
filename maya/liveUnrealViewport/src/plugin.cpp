@@ -8,6 +8,7 @@
 #include "LuvConnection.h"
 #include "LuvEngineActorNode.h"
 #include "LuvLevelActorNode.h"
+#include "LuvLevelSave.h"
 #include "LuvProtocol.h"
 #include "LuvRenderOverride.h"
 #include "LuvSceneTracker.h"
@@ -61,6 +62,7 @@ MStatus initializePlugin(MObject obj) {
         gOverride = new luv::LuvRenderOverride(luv::LuvRenderOverride::kName);
         renderer->registerOverride(gOverride);
     }
+    luv::levelSave::install();
     // The "Live Unreal" menu (scripts/luv_menu.py in the Maya module).
     if (MGlobal::mayaState() == MGlobal::kInteractive)
         MGlobal::executePythonCommandOnIdle("try:\n    import luv_menu\n    luv_menu.install()\nexcept ImportError:\n    pass");
@@ -71,6 +73,7 @@ MStatus uninitializePlugin(MObject obj) {
     MFnPlugin plugin(obj);
     if (MGlobal::mayaState() == MGlobal::kInteractive)
         MGlobal::executePythonCommand("import sys\nif 'luv_menu' in sys.modules:\n    sys.modules['luv_menu'].remove()");
+    luv::levelSave::uninstall();
     luv::LuvConnection::get().disconnect();
     luv::LuvSceneTracker::get().stop();
     if (gOverride) {

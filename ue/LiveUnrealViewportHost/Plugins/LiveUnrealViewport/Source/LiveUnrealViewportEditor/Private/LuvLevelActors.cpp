@@ -5,7 +5,12 @@
 #include "Engine/Selection.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "FileHelpers.h"
 #include "GameFramework/Actor.h"
+#include "HAL/FileManager.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "UObject/Package.h"
 #include "LuvLevelList.h"
 #include "LuvLog.h"
 #include "ScopedTransaction.h"
@@ -18,6 +23,20 @@ namespace
 constexpr uint32 ErrorNotFound = 4;
 constexpr uint32 ErrorNotMovable = 5;
 constexpr uint32 ErrorAnimated = 6;
+
+// An actor moved from Maya and not saved since, and whether its package held
+// unsaved changes before Maya first moved it.
+struct FMovedActor
+{
+	TWeakObjectPtr<AActor> Actor;
+	bool bPackageWasDirty = false;
+};
+
+TMap<FString, FMovedActor>& MovedActors()  // by GUID
+{
+	static TMap<FString, FMovedActor> Moved;
+	return Moved;
+}
 
 bool IsOurs(const AActor* Actor, const AActor* Root)
 {
@@ -110,6 +129,11 @@ void FLuvLevelActors::SetActor(FBinding& Binding, const FTransform& World, doubl
 	}
 	if (!Binding.bInDrag)
 	{
+		if (!MovedActors().Contains(Binding.Guid))
+		{
+			UPackage* Package = Actor->GetPackage();
+			MovedActors().Add(Binding.Guid, FMovedActor{Actor, Package && Package->IsDirty()});
+		}
 		// One undo step per drag: the state before the drag is kept by
 		// Modify(); the later changes of the drag go in without one.
 		const FScopedTransaction Transaction(LOCTEXT("MoveFromMaya", "Move from Maya"));
@@ -270,6 +294,104 @@ void FLuvLevelActors::Reset()
 	}
 	Bindings.Empty();
 	Reported.Empty();
+}
+
+int32 FLuvLevelActors::NumMovedUnsaved()
+{
+	return MovedActors().Num();
+}
+
+void FLuvLevelActors::ForgetMoved()
+{
+	MovedActors().Empty();
+}
+
+FLuvLevelActors::FSaveResult FLuvLevelActors::SaveMoved()
+{
+	const double Start = FPlatformTime::Seconds();
+	FSaveResult Result;
+	// Packages to save, and whether one held other unsaved changes.
+	TArray<UPackage*> Packages;
+	TMap<UPackage*, bool> OtherChanges;
+	TMap<UPackage*, TArray<FString>> GuidsOf;
+	TArray<FString> Done;  // GUIDs that leave the list
+	for (const TPair<FString, FMovedActor>& Entry : MovedActors())
+	{
+		AActor* Actor = Entry.Value.Actor.Get();
+		UPackage* Package = Actor ? Actor->GetPackage() : nullptr;
+		if (!Package || !Package->IsDirty())
+		{
+			Done.Add(Entry.Key);  // gone, or saved in UE already
+			continue;
+		}
+		if (!GuidsOf.Contains(Package))
+		{
+			Packages.Add(Package);
+		}
+		GuidsOf.FindOrAdd(Package).Add(Entry.Key);
+		// Another actor's own package never holds other changes; a level's
+		// package holds every unsaved edit of its actors.
+		bool& Other = OtherChanges.FindOrAdd(Package);
+		Other |= Entry.Value.bPackageWasDirty && !Actor->IsPackageExternal();
+	}
+	TArray<UPackage*> ToSave;
+	for (UPackage* Package : Packages)
+	{
+		const FString Name = Package->GetName();
+		FString File;
+		const FString& Extension =
+			Package->ContainsMap() ? FPackageName::GetMapPackageExtension() : FPackageName::GetAssetPackageExtension();
+		if (FPackageName::IsTempPackage(Name) || !FPackageName::TryConvertLongPackageNameToFilename(Name, File, Extension))
+		{
+			Result.Messages.Add(Name + TEXT(": the level was never saved; save it in UE first"));
+			++Result.Failed;
+			continue;
+		}
+		if (IFileManager::Get().FileExists(*File) && IFileManager::Get().IsReadOnly(*File))
+		{
+			Result.Messages.Add(Name + TEXT(": the file is read-only (check it out in source control, or make it writable)"));
+			++Result.Failed;
+			continue;
+		}
+		ToSave.Add(Package);
+	}
+	if (ToSave.Num() > 0)
+	{
+		TArray<UPackage*> FailedPackages;
+		FEditorFileUtils::FPromptForCheckoutAndSaveParams Params;
+		Params.bCheckDirty = true;
+		Params.bPromptToSave = false;
+		Params.bAlreadyCheckedOut = true;  // checked above; no source control dialog
+		Params.bCanBeDeclined = false;
+		Params.bIsExplicitSave = true;
+		Params.OutFailedPackages = &FailedPackages;
+		FEditorFileUtils::PromptForCheckoutAndSave(ToSave, Params);
+		for (UPackage* Package : ToSave)
+		{
+			const FString Name = Package->GetName();
+			if (FailedPackages.Contains(Package) || Package->IsDirty())
+			{
+				Result.Messages.Add(Name + TEXT(": UE could not save it (see UE's output log)"));
+				++Result.Failed;
+				continue;
+			}
+			Result.Saved.Add(Name);
+			Done.Append(GuidsOf.FindRef(Package));
+			if (OtherChanges.FindRef(Package))
+			{
+				Result.Messages.Add(Name + TEXT(": the level had other unsaved changes; they were saved too"));
+			}
+		}
+	}
+	for (const FString& Guid : Done)
+	{
+		MovedActors().Remove(Guid);
+	}
+	Result.Seconds = FPlatformTime::Seconds() - Start;
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("saved with Maya's scene: %d package(s), %d not saved, %.0f ms%s%s"),
+		Result.Saved.Num(), Result.Failed, Result.Seconds * 1000.0, Result.Saved.Num() ? TEXT(": ") : TEXT(""),
+		*FString::Join(Result.Saved, TEXT(", ")));
+	return Result;
 }
 
 #undef LOCTEXT_NAMESPACE

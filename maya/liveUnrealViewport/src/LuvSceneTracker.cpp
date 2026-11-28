@@ -1,5 +1,6 @@
 #include "LuvSceneTracker.h"
 
+#include "LuvLevelSave.h"
 #include "LuvSettings.h"
 
 #include <maya/MAnimControl.h>
@@ -769,6 +770,12 @@ void LuvSceneTracker::prepareMeshes() {
         const bool queued = std::any_of(commands_.begin(), commands_.end(),
                                         [](const QueuedCommand& q) { return q.kind == CommandKind::LoadLevel; });
         if (!level.empty() && level != levelSent_ && !queued) queueCommand(CommandKind::LoadLevel, 0, level);
+        // A save of the scene UE did not answer is asked for again.
+        const bool saveQueued = std::any_of(commands_.begin(), commands_.end(), [](const QueuedCommand& q) {
+            return q.kind == CommandKind::SaveLevelActors;
+        });
+        if (levelSave::pending() && !saveQueued)
+            queueCommand(CommandKind::SaveLevelActors, levelSave::pendingId());
     }
     // Points read from the CPU mesh would be stale while deformers run on
     // the GPU, so then every mesh is extracted.

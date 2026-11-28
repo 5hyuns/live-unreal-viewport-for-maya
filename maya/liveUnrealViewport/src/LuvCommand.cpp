@@ -19,6 +19,7 @@
 #include "LuvConnection.h"
 #include "LuvGeometry.h"
 #include "LuvLevelPick.h"
+#include "LuvLevelSave.h"
 #include "LuvMaterialAttrs.h"
 #include "LuvRenderOverride.h"
 #include "LuvRequestBuilder.h"
@@ -50,6 +51,7 @@ const char* kSettingsNode[] = {"-sn", "-settingsNode"};
 const char* kRenderWarmup[] = {"-rw", "-renderWarmup"};
 const char* kEngineWarmup[] = {"-ew", "-engineWarmup"};
 const char* kLightIntensityScale[] = {"-lis", "-lightIntensityScale"};
+const char* kSaveLevelWithScene[] = {"-slw", "-saveLevelWithScene"};
 // Test-only flags, not listed in the user help.
 const char* kMaterialAttrs[] = {"-ma", "-materialAttrs"};
 const char* kPickMaterial[] = {"-pm", "-pickMaterial"};
@@ -297,6 +299,7 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kUeMaterials[0], kUeMaterials[1]);
     syntax.addFlag(kNotSent[0], kNotSent[1]);
     syntax.addFlag(kShowNotSent[0], kShowNotSent[1], MSyntax::kBoolean);
+    syntax.addFlag(kSaveLevelWithScene[0], kSaveLevelWithScene[1], MSyntax::kBoolean);
     syntax.addFlag(kDebugExtract[0], kDebugExtract[1], MSyntax::kString);
     syntax.addFlag(kFile[0], kFile[1], MSyntax::kString);
     syntax.addFlag(kDebugTrack[0], kDebugTrack[1], MSyntax::kString);
@@ -593,6 +596,15 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         setResult(result);
         return MS::kSuccess;
     }
+    if (db.isFlagSet(kSaveLevelWithScene[0])) {
+        // Saving the scene also saves, in UE, the level actors Maya moved
+        // (kept across sessions).
+        bool on = true;
+        db.getFlagArgument(kSaveLevelWithScene[0], 0, on);
+        levelSave::setEnabled(on);
+        setResult(levelSave::enabled());
+        return MS::kSuccess;
+    }
     if (db.isFlagSet(kShowNotSent[0])) {
         // The viewport line naming them (kept across sessions).
         bool on = true;
@@ -716,7 +728,8 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         const LuvSceneTracker& tracker = LuvSceneTracker::get();
         MString counts = MString(" meshFramesMapped=") + std::to_string(tracker.meshFramesMapped()).c_str() +
                          " meshFramesExtracted=" + std::to_string(tracker.meshFramesExtracted()).c_str() +
-                         " meshFramesFromLayout=" + std::to_string(tracker.meshFramesFromLayout()).c_str();
+                         " meshFramesFromLayout=" + std::to_string(tracker.meshFramesFromLayout()).c_str() +
+                         " levelSavePending=" + (levelSave::pending() ? "1" : "0");
         if (const ipc::ClientSession* session = connection.session()) {
             const uint32_t pid = session->serverPid();
             std::string project;

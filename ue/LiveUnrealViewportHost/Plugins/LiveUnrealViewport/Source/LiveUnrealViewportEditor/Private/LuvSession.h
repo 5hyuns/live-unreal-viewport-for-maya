@@ -102,6 +102,7 @@ private:
 	void PostMaterialLists();
 	// LevelActorMoved and LevelActorInfo events (Imports: pick id -> the
 	// actors selected in UE), and level actor node errors.
+	void PostLevelSave(uint64 SaveId, const FLuvLevelActors::FSaveResult& Result);
 	void PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 		const TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>>& Imports);
 	// The level list (asked for by each full sync) in pieces: one piece waits

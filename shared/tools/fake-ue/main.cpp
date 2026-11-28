@@ -57,6 +57,10 @@
 //                   after the Kth request the actor is moved "in UE" and its
 //                   bound nodes are told with LevelActorMoved
 //   --pick-actors L labels (comma-separated) that a pick finds; "-" = none
+//   --save-fails    Command(SaveLevelActors) is answered as if every package
+//                   were read-only (otherwise each actor moved from Maya since
+//                   the last save counts as one saved package
+//                   "/Game/Fake/<GUID>"); prints "save N saved M failed K"
 //   --level-change K:GUID[:label]
 //                   after the Kth request the actor is renamed to label (a
 //                   LevelActorInfo, pick id 0) or, with no label, deleted
@@ -281,6 +285,8 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     bool listing = false;  // Maya asked for the level list: changes are told
+    const bool saveFails = std::find(args.items.begin(), args.items.end(), L"--save-fails") != args.items.end();
+    std::vector<std::string> movedFromMaya;  // GUIDs, since the last save
     auto findActor = [&](const std::string& guid) -> LevelActor* {
         for (LevelActor& a : levelActors)
             if (a.guid == guid) return &a;
@@ -376,6 +382,7 @@ int wmain(int argc, wchar_t** argv) {
         std::vector<std::string> removedActors;                // deleted: LevelActorRemoved
         std::vector<std::pair<u64, std::string>> nodeErrors;   // node, message
         std::vector<u64> movedNodes;                           // LevelActorMoved to send
+        std::vector<u64> saves;                                // SaveLevelActors save ids
         std::unordered_map<u64, const TransformRecord*> transforms;
         RecordView rv;
         while (rd.next(rv)) {
@@ -439,6 +446,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             if (const auto* c = rv.as<CommandRecord>()) {
                 if (c->command == u32(CommandKind::ImportSelectedActors)) actorImports.push_back(c->targetId);
+                if (c->command == u32(CommandKind::SaveLevelActors)) saves.push_back(c->targetId);
                 if (c->command == u32(CommandKind::PickLevelActors)) {
                     std::string_view rect;
                     if (stringInRecord(rd, rv, c->argument) && rd.string(c->argument, rect)) {
@@ -484,10 +492,13 @@ int wmain(int argc, wchar_t** argv) {
                 std::find(movedNodes.begin(), movedNodes.end(), id) != movedNodes.end())
                 continue;
             if (LevelActor* a = findActor(b.guid)) {
+                const bool changed = std::memcmp(a->world, t->second->world.m, sizeof a->world) != 0;
                 std::memcpy(a->world, t->second->world.m, sizeof a->world);
                 printf("level actor %s at %.6f %.6f %.6f\n", a->guid.c_str(), a->world[3][0], a->world[3][1],
                        a->world[3][2]);
                 fflush(stdout);
+                if (changed && std::find(movedFromMaya.begin(), movedFromMaya.end(), a->guid) == movedFromMaya.end())
+                    movedFromMaya.push_back(a->guid);
             }
         }
         if (moveAfter > 0 && requestCount + 1 == moveAfter) {
@@ -545,7 +556,7 @@ int wmain(int argc, wchar_t** argv) {
             !wanted.empty() || !problems.empty() || !slots.empty() ||
             ((!picks.empty() || !assetPicks.empty()) && !pickedPath.empty()) || !listFolders.empty() ||
             !missingCaches.empty() || !actorImports.empty() || !nodeErrors.empty() || !movedNodes.empty() ||
-            listAll || !actorPicks.empty() || !changedActors.empty() || !removedActors.empty() ||
+            listAll || !actorPicks.empty() || !changedActors.empty() || !removedActors.empty() || !saves.empty() ||
                                (cameraPulls > 0 && !ueCamera.empty());
         auto postEvents = [&] {
             if (!anyEvents) return;
@@ -637,6 +648,32 @@ int wmain(int argc, wchar_t** argv) {
                         done->count = count;
                     }
                     w.end(done);
+                }
+                for (u64 save : saves) {
+                    std::string packages, messages;
+                    for (const std::string& guid : movedFromMaya) {
+                        const std::string package = "/Game/Fake/" + guid;
+                        std::string& list = saveFails ? messages : packages;
+                        if (!list.empty()) list += "\n";
+                        list += saveFails ? package + ": the file is read-only" : package;
+                    }
+                    const u32 count = u32(movedFromMaya.size());
+                    auto* e = w.begin<LevelActorsSavedEvent>();
+                    const StringRef packageRef = w.appendString(packages);
+                    const StringRef messageRef = w.appendString(messages);
+                    if (e) {
+                        e->saveId = save;
+                        e->saved = saveFails ? 0 : count;
+                        e->failed = saveFails ? count : 0;
+                        e->elapsedMs = 1.0f;
+                        e->packages = packageRef;
+                        e->messages = messageRef;
+                    }
+                    w.end(e);
+                    printf("save %llu saved %u failed %u\n", (unsigned long long)save, saveFails ? 0 : count,
+                           saveFails ? count : 0);
+                    fflush(stdout);
+                    if (!saveFails) movedFromMaya.clear();
                 }
                 for (u64 id : movedNodes) {
                     const LevelActor* a = findActor(bound[id].guid);

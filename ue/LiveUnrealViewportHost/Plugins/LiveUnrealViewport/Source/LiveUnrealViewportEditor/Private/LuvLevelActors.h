@@ -6,6 +6,10 @@
 // back where the drag began) and a drag ends after a short pause. A change
 // made in UE (a move, an undo) is told to Maya. The actor is never destroyed
 // and stays where it is when its node goes away. Game thread only.
+//
+// The actors moved from Maya are remembered for as long as the editor runs
+// (connections come and go): SaveMoved() saves their packages when Maya's
+// scene is saved.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -30,6 +34,17 @@ struct FLuvLevelActorInfo
 class FLuvLevelActors
 {
 public:
+	// What SaveMoved() did: the packages saved, the messages for Maya (a
+	// package not saved and why, other changes saved with one) and how many
+	// packages were not saved.
+	struct FSaveResult
+	{
+		TArray<FString> Saved;
+		TArray<FString> Messages;
+		int32 Failed = 0;
+		double Seconds = 0.0;
+	};
+
 	// What Maya should hear: nodes to place (UE world transform) and node errors.
 	struct FOut
 	{
@@ -56,6 +71,16 @@ public:
 	void Reset();
 
 	int32 NumBound() const { return Bindings.Num(); }
+
+	// Saves the packages of the actors moved from Maya that hold unsaved
+	// changes: the actor's own package in a level with one file per actor,
+	// the level's package otherwise. Read-only files and levels never saved
+	// are not saved (no dialog); their actors stay on the list for the next
+	// save, the saved ones leave it.
+	static FSaveResult SaveMoved();
+	// How many actors moved from Maya wait for a save (tests).
+	static int32 NumMovedUnsaved();
+	static void ForgetMoved();
 
 	// The actors selected in UE's editor that a node may stand for (level
 	// actors with a root component; not the replica's own).
