@@ -3,7 +3,9 @@ other deformers, HumanIK) played back, scrubbed and compared with UE.
 
 Started by tools/run-e2e-check.ps1 -Script rig_scene_check.py
 -Level /Game/LuvTests/L_MeshTest (an empty level: every finite UE depth pixel
-belongs to a streamed mesh). Scored by analyze_rig_scene.py.
+belongs to a streamed mesh) -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"'
+(temporal anti-aliasing jitters the outlines by up to half a pixel, more than
+the match allows). Scored by analyze_rig_scene.py.
 
 The rigs are Maya's example rigs (Examples/Animation/Rigs of the Maya
 install, or the folder in LUV_RIG_DIR), brought in as file references:
@@ -29,10 +31,13 @@ never refreshed by force):
   match      at a few frames: the UE frame (debugSaveFrame, depth) and Maya's
              own drawing of the same frame (default material, flat light,
              black background; shapes whose drawing override turns
-             shading off are drawn shaded) for analyze_rig_scene.py's masks
+             shading off stay out of UE and are hidden) for
+             analyze_rig_scene.py's masks
 
 Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT, LUV_GUI_SCRIPT, LUV_EDITOR_PID,
-LUV_RIG_SET, LUV_RIG_DIR.
+LUV_RIG_SET, LUV_RIG_DIR, LUV_RIG_GPU_DEFORMERS (0 or 1: turns Maya's GPU
+deformer evaluator off or on; unset keeps Maya's preference). The result
+records which evaluators were on.
 """
 import json
 import math
@@ -51,6 +56,7 @@ from luv_time_scene import connect, make_panel  # noqa: E402
 OUT = os.environ["LUV_GUI_OUT"]
 RIG_DIR = os.environ.get("LUV_RIG_DIR", r"C:\Program Files\Autodesk\Maya2026\Examples\Animation\Rigs")
 RIG_SET = os.environ.get("LUV_RIG_SET", "one")
+GPU_DEFORMERS = os.environ.get("LUV_RIG_GPU_DEFORMERS", "")
 FIRST, LAST = 1, 120
 MATCH_FRAMES = [1, 18, 42, 66, 90]
 SCRUB_FRAMES = [60, 12, 100, 35, 80, 5, 115, 50]
@@ -198,13 +204,14 @@ def playback_row(name, realtime, connected):
     row = {"name": name, "realtime": realtime, "seconds": round(seconds, 3), "mayaFps": round(frames / seconds, 2)}
     if connected:
         after = counters()
-        d = {k: after[k] - before.get(k, 0.0) for k in after if k.endswith("Total") or k in ("draws", "requests", "ueFrames", "gpuFrames", "meshFramesMapped", "meshFramesExtracted")}
+        d = {k: after[k] - before.get(k, 0.0) for k in after if k.endswith("Total") or k in ("draws", "requests", "ueFrames", "gpuFrames", "meshFramesMapped", "meshFramesExtracted", "meshFramesFromLayout")}
         row.update({
             "draws": int(d["draws"]), "requests": int(d["requests"]), "ueFrames": int(d["ueFrames"]),
             "drawFps": round(d["draws"] / seconds, 2), "ueFps": round(d["ueFrames"] / seconds, 2),
             "lagDraws": round(d["lagDrawsTotal"] / max(d["ueFrames"], 1), 2),
             "meshFramesMapped": int(d.get("meshFramesMapped", 0)),
             "meshFramesExtracted": int(d.get("meshFramesExtracted", 0)),
+            "meshFramesFromLayout": int(d.get("meshFramesFromLayout", 0)),
             "ms": {"extract": round(d["extractMsTotal"] / max(d["requests"], 1), 3),
                    "write": round(d["writeMsTotal"] / max(d["requests"], 1), 3),
                    "ueApply": round(d["ueApplyMsTotal"] / max(d["ueFrames"], 1), 3),
@@ -333,11 +340,12 @@ def steps(result, camera, panel, window):
     cmds.displayPref(displayGradient=False)
     cmds.displayRGBColor("background", 0, 0, 0)
     maya_view(panel, False)
-    # Shapes whose drawing override turns shading off are wireframe in Maya
-    # (M4Y4's eye expression shapes); shaded here, for the silhouette.
+    # Shapes whose drawing override turns shading off (M4Y4's eye expression
+    # shapes) are wireframe in Maya and stay out of UE; hidden here, so the
+    # silhouette holds only what UE draws.
     for shape in cmds.ls(type="mesh") or []:
         if cmds.getAttr(shape + ".overrideEnabled") and not cmds.getAttr(shape + ".overrideShading"):
-            cmds.setAttr(shape + ".overrideShading", True)
+            cmds.setAttr(shape + ".overrideVisibility", False)
     for shot in shots:
         cmds.currentTime(shot["frame"])
         yield 0.5
@@ -353,6 +361,10 @@ def run():
         cmds.scriptEditorInfo(historyFilename=os.path.join(OUT, "script_editor.txt"), writeHistory=True)
         cmds.loadPlugin(os.environ["LUV_PLUGIN_PATH"], quiet=True)
         result["plugin"] = cmds.pluginInfo("liveUnrealViewport", query=True, path=True)
+        registered = cmds.evaluator(query=True, name=True) or []
+        if GPU_DEFORMERS in ("0", "1") and "deformer" in registered:
+            cmds.evaluator(name="deformer", enable=GPU_DEFORMERS == "1")
+        result["evaluators"] = sorted(n for n in registered if cmds.evaluator(name=n, query=True, enable=True))
         t = time.time()
         camera, scene = build()
         scene["buildSeconds"] = round(time.time() - t, 2)
