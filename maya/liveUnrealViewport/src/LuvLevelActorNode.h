@@ -72,7 +72,10 @@ public:
                         const MHWRender::MFrameContext& frameContext, const MUserData* data) override;
 
 private:
-    explicit LuvLevelActorDrawOverride(const MObject& obj) : MHWRender::MPxDrawOverride(obj, nullptr, false) {}
+    // Viewport 2.0 calls userSelect only for an override with a draw
+    // callback; the box itself is drawn by addUIDrawables.
+    static void noDraw(const MHWRender::MDrawContext&, const MUserData*) {}
+    explicit LuvLevelActorDrawOverride(const MObject& obj) : MHWRender::MPxDrawOverride(obj, &noDraw, false) {}
 };
 
 namespace levelActors {
