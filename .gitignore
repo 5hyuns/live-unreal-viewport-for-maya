@@ -33,6 +33,11 @@ ue/LiveUnrealViewportHost/Content/LiveUnrealViewport/
 # Large test levels, built by ue/LiveUnrealViewportHost/Scripts/make_test_level.py
 ue/LiveUnrealViewportHost/Content/LuvTests/L_BigLevel*.umap
 
+# Scratch levels of the level save check (tools/run-level-save-check.ps1)
+ue/LiveUnrealViewportHost/Content/LuvScratch/
+ue/LiveUnrealViewportHost/Content/__ExternalActors__/LuvScratch/
+ue/LiveUnrealViewportHost/Content/__ExternalObjects__/LuvScratch/
+
 # Caches
 __pycache__/
 *.pyc
