@@ -41,6 +41,9 @@ TAutoConsoleVariable<float> CVarReadbackPollMs(TEXT("luv.ReadbackPollMs"), 1.0f,
 	TEXT("While a frame's readback is in flight, check every this many milliseconds whether it is finished, so the frame ")
 	TEXT("reaches Maya without waiting for the next editor tick. 0: check once per editor tick only."),
 	ECVF_Default);
+
+// GAreScreenMessagesEnabled while one of our view families renders (render thread only).
+bool GLuvSavedScreenMessages = true;
 }
 
 // All members are used on the render thread only, except LastPublishedOrder,
@@ -567,8 +570,20 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 		Extension->SetupView(Family, *View);
 	}
 
+	// The renderer writes its warnings (several directional lights competing
+	// for forward shading, sky light waiting for data ...) as text into the
+	// image it renders. They are meant for the editor's own viewports, not for
+	// the picture Maya shows and playblasts. The switch is engine-wide, so it
+	// is turned off only while the render thread draws this view family.
+	ENQUEUE_RENDER_COMMAND(LuvHideScreenWarnings)([](FRHICommandListImmediate&) {
+		GLuvSavedScreenMessages = GAreScreenMessagesEnabled;
+		GAreScreenMessagesEnabled = false;
+	});
 	FCanvas Canvas(TargetResource, nullptr, World, World->GetFeatureLevel());
 	GetRendererModule().BeginRenderingViewFamily(&Canvas, &Family);
+	ENQUEUE_RENDER_COMMAND(LuvRestoreScreenWarnings)([](FRHICommandListImmediate&) {
+		GAreScreenMessagesEnabled = GLuvSavedScreenMessages;
+	});
 }
 
 void FLuvFrameRenderer::Poll()
