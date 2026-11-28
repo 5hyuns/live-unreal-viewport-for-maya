@@ -16,12 +16,13 @@
 class AActor;
 class UWorld;
 
-// One actor selected in UE's editor, for a LevelActorInfo event.
+// One level actor, for a LevelActorInfo event.
 struct FLuvLevelActorInfo
 {
 	FString Guid;
 	FString Label;
 	FString Path;
+	FString Folder;  // outliner folder ("Lighting/Sky"), empty at the top
 	FTransform World;
 	FBox LocalBounds = FBox(ForceInit);  // in the actor's own space; invalid = no bounds
 };

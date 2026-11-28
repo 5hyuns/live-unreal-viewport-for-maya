@@ -1,7 +1,11 @@
 // LuvLevelActorNode - a Maya locator that stands for an actor already in
 // UE's open level. Moving, turning or scaling its transform moves that actor
 // in the level (UE groups one drag into one undo step); when the actor is
-// moved in UE, the node follows.
+// moved in UE, the node follows. While connected, the |UE_Level group holds
+// one for every actor UE's outliner lists, in UE's outliner folders. The node
+// draws its box only while selected; clicking the actor in the live view
+// (or a drag box over it) selects the node, as UE finds the actor under the
+// cursor.
 //
 // Attributes:
 //   actorGuid   string   the actor's GUID (32 hex digits); binds the node
@@ -59,6 +63,11 @@ public:
     MUserData* prepareForDraw(const MDagPath& objPath, const MDagPath& cameraPath,
                               const MHWRender::MFrameContext& frameContext, MUserData* oldData) override;
     bool hasUIDrawables() const override { return true; }
+    // A click in the live view asks UE which actor is under the cursor.
+    bool wantUserSelection() const override { return true; }
+    bool userSelect(const MHWRender::MSelectionInfo& selectInfo, const MHWRender::MDrawContext& context,
+                    const MDagPath& objPath, const MUserData* data, MSelectionList& selectionList,
+                    MPointArray& worldSpaceHitPts) override;
     void addUIDrawables(const MDagPath& objPath, MHWRender::MUIDrawManager& drawManager,
                         const MHWRender::MFrameContext& frameContext, const MUserData* data) override;
 
@@ -84,6 +93,21 @@ void onMoved(const MDagPath& shape, const double world[4][4]);
 
 // The node's placement is driven (keyed, connected) rather than set by hand.
 bool placementDriven(const MDagPath& transform);
+
+// The level list (UE's LevelActorInfo events with pick id 0, then
+// LevelActorListDone): the |UE_Level group gets a node for every listed
+// actor, under transforms named after UE's outliner folders. A renamed
+// actor renames its node, one in another folder moves there; actors UE no
+// longer lists (LevelActorRemoved, or left out of a complete list) lose
+// their node, but only nodes still inside |UE_Level. Applied when Maya is
+// idle, outside Maya's undo queue.
+void onListed(const std::string& guid, const std::string& label, const std::string& path, const std::string& folder,
+              const double world[4][4], const double boundsMin[3], const double boundsMax[3]);
+void onRemoved(const std::string& guid);
+void onListDone(uint32_t count);
+
+// The name of the group (no leading '|').
+extern const char* const kGroupName;
 
 }  // namespace levelActors
 

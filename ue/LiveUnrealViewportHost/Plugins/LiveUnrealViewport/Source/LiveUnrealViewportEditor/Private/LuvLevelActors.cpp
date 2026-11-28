@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
+#include "LuvLevelList.h"
 #include "LuvLog.h"
 #include "ScopedTransaction.h"
 
@@ -82,12 +83,7 @@ TArray<FLuvLevelActorInfo> FLuvLevelActors::Selected(const AActor* Root)
 		{
 			continue;
 		}
-		FLuvLevelActorInfo& Info = Out.AddDefaulted_GetRef();
-		Info.Guid = Actor->GetActorGuid().ToString(EGuidFormats::Digits);
-		Info.Label = Actor->GetActorLabel();
-		Info.Path = Actor->GetPathName();
-		Info.World = Actor->GetActorTransform();
-		Info.LocalBounds = Actor->CalculateComponentsBoundingBoxInLocalSpace(true, false);
+		Out.Add(FLuvLevelList::Describe(Actor));
 	}
 	return Out;
 }
@@ -158,6 +154,20 @@ void FLuvLevelActors::Update(UWorld* World, const TArray<FLuvSceneReplica::FLeve
 	double Now, FOut& Out)
 {
 	TSet<uint64> Seen;
+	// Many nodes to bind (the whole level list): one pass over the level.
+	TMap<FString, AActor*> ByGuid;
+	int32 Unbound = 0;
+	for (const FLuvSceneReplica::FLevelActorNode& Node : Nodes)
+	{
+		Unbound += Bindings.Contains(Node.Id) ? 0 : 1;
+	}
+	if (Unbound > 8 && World)
+	{
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			ByGuid.Add(It->GetActorGuid().ToString(EGuidFormats::Digits), *It);
+		}
+	}
 	for (const FLuvSceneReplica::FLevelActorNode& Node : Nodes)
 	{
 		Seen.Add(Node.Id);
@@ -171,7 +181,8 @@ void FLuvLevelActors::Update(UWorld* World, const TArray<FLuvSceneReplica::FLeve
 		const bool bAnimated = (Node.Flags & luv::protocol::kLevelActorAnimated) != 0;
 		if (!Binding)
 		{
-			AActor* Actor = FindByGuid(World, Node.Guid);
+			AActor* const* Mapped = ByGuid.Find(Node.Guid);
+			AActor* Actor = ByGuid.Num() > 0 ? (Mapped ? *Mapped : nullptr) : FindByGuid(World, Node.Guid);
 			if (!Actor)
 			{
 				Error(Node.Id, ErrorNotFound, FString::Printf(TEXT("no actor %s in the open level (%s)"), *Node.Guid,
@@ -184,12 +195,12 @@ void FLuvLevelActors::Update(UWorld* World, const TArray<FLuvSceneReplica::FLeve
 			New.NodeWorld = Node.World;
 			New.ActorWorld = Actor->GetActorTransform();
 			New.bAnimated = bAnimated;
-			// The level's place wins: the node goes to the actor.
-			Out.Moved.Emplace(Node.Id, New.ActorWorld);
-			const FString Why = WhyNotMovable(Actor, Root);
-			if (!Why.IsEmpty())
+			// The level's place wins: the node goes to the actor. A node
+			// already there (made from the level list) hears nothing; an actor
+			// that cannot be moved says so when Maya moves it.
+			if (!Node.World.Equals(New.ActorWorld, Tolerance))
 			{
-				Error(Node.Id, ErrorNotMovable, Why, Out);
+				Out.Moved.Emplace(Node.Id, New.ActorWorld);
 			}
 			continue;
 		}

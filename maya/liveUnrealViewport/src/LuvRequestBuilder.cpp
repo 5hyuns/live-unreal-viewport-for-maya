@@ -10,6 +10,8 @@
 
 #include "LuvAssetPick.h"
 #include "LuvCameraPull.h"
+#include "LuvLevelActorNode.h"
+#include "LuvLevelPick.h"
 #include "LuvMaterialAttrs.h"
 #include "LuvSceneTracker.h"
 #include "LuvViewWriter.h"
@@ -88,11 +90,28 @@ void readUeEvents(ipc::ClientSession& client) {
         } else if (const auto* cam = rv.as<UeCameraEvent>()) {
             cameraPull::onUeCamera(cam->cameraWorld.m, cam->horizontalFovRadians);
         } else if (const auto* actorInfo = rv.as<LevelActorInfoEvent>()) {
-            std::string_view guid, label, path;
+            std::string_view guid, label, path, folder;
             if (validLevelActorInfo(rd, rv) && rd.string(actorInfo->actorGuid, guid) && rd.string(actorInfo->label, label) &&
-                rd.string(actorInfo->actorPath, path))
-                levelActors::onInfo(actorInfo->pickId, std::string(guid), std::string(label), std::string(path),
-                                    actorInfo->world.m, actorInfo->boundsMin, actorInfo->boundsMax);
+                rd.string(actorInfo->actorPath, path) && rd.string(actorInfo->folder, folder)) {
+                if (actorInfo->pickId == 0)
+                    levelActors::onListed(std::string(guid), std::string(label), std::string(path), std::string(folder),
+                                          actorInfo->world.m, actorInfo->boundsMin, actorInfo->boundsMax);
+                else
+                    levelActors::onInfo(actorInfo->pickId, std::string(guid), std::string(label), std::string(path),
+                                        actorInfo->world.m, actorInfo->boundsMin, actorInfo->boundsMax);
+            }
+        } else if (const auto* removed = rv.as<LevelActorRemovedEvent>()) {
+            std::string_view guid;
+            if (validLevelActorRemoved(rd, rv) && rd.string(removed->actorGuid, guid))
+                levelActors::onRemoved(std::string(guid));
+        } else if (const auto* listed = rv.as<LevelActorListDoneEvent>()) {
+            levelActors::onListDone(listed->count);
+        } else if (const auto* hit = rv.as<LevelActorPickEvent>()) {
+            std::string_view guid;
+            if (validLevelActorPick(rd, rv) && rd.string(hit->actorGuid, guid))
+                levelPick::onPickHit(hit->pickId, std::string(guid), hit->hit);
+        } else if (const auto* picked = rv.as<LevelActorPickDoneEvent>()) {
+            levelPick::onPickDone(picked->pickId, picked->count);
         } else if (const auto* moved = rv.as<LevelActorMovedEvent>()) {
             levelActors::onMoved(LuvSceneTracker::get().levelActorShape(moved->id), moved->world.m);
         } else if (const auto* err = rv.as<NodeErrorEvent>()) {

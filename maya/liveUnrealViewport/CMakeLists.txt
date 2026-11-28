@@ -21,6 +21,7 @@ add_library(liveUnrealViewport SHARED
   src/LuvLights.cpp
   src/LuvEngineActorNode.cpp
   src/LuvLevelActorNode.cpp
+  src/LuvLevelPick.cpp
   src/LuvRequestBuilder.cpp
   src/LuvSettings.cpp
   src/LuvSettingsNode.cpp

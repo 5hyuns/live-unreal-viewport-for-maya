@@ -51,6 +51,8 @@ public:
     ~LuvRenderOverride() override;
 
     MHWRender::DrawAPI supportedDrawAPIs() const override;
+    // The seq for a request sent outside a draw (a pick); every request takes one.
+    static uint64_t takeSeq() { return nextSeq_++; }
     MString uiName() const override { return "Live Unreal Viewport"; }
 
     MStatus setup(const MString& destination) override;
@@ -90,7 +92,7 @@ private:
     int opCount_ = 0;
     int current_ = -1;
 
-    uint64_t nextSeq_ = 1;
+    static inline uint64_t nextSeq_ = 1;  // one count for every request Maya sends
     uint64_t connectionId_ = 0;
     uint64_t shownSeq_ = 0;
     bool showImage_ = false;

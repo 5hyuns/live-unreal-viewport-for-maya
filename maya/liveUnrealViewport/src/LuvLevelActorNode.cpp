@@ -12,15 +12,31 @@
 #include <maya/MFrameContext.h>
 #include <maya/MGlobal.h>
 #include <maya/MHWGeometryUtilities.h>
+#include <maya/MDagModifier.h>
+#include <maya/MDrawContext.h>
+#include <maya/MFnTransform.h>
 #include <maya/MItDependencyNodes.h>
+#include <maya/MMatrix.h>
+#include <maya/MPointArray.h>
+#include <maya/MSelectionContext.h>
+#include <maya/MSelectionList.h>
+#include <maya/MTransformationMatrix.h>
+#include <maya/M3dView.h>
 #include <maya/MPlug.h>
 #include <maya/MPoint.h>
 #include <maya/MUIDrawManager.h>
 #include <maya/MUserData.h>
 
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <map>
 #include <set>
+#include <vector>
+
+#include "LuvConnection.h"
+#include "LuvLevelPick.h"
 
 namespace luv {
 
@@ -34,6 +50,7 @@ public:
     MString label;
     MColor color;
     MPoint min, max;
+    bool shown = false;  // selected or highlighted
 };
 
 MPoint readPoint(const MObject& node, const MObject& attr) {
@@ -164,6 +181,10 @@ MUserData* LuvLevelActorDrawOverride::prepareForDraw(const MDagPath& objPath, co
     data->label = MPlug(node, LuvLevelActorNode::aActorLabel).asString();
     if (data->label.length() == 0) data->label = "(UE actor)";
     data->color = MHWRender::MGeometryUtilities::wireframeColor(objPath);
+    // The level list holds many nodes: only selected ones draw their box.
+    const MHWRender::DisplayStatus status = MHWRender::MGeometryUtilities::displayStatus(objPath);
+    data->shown = status == MHWRender::kActive || status == MHWRender::kLead || status == MHWRender::kHilite ||
+                  status == MHWRender::kActiveComponent || status == MHWRender::kActiveAffected;
     const MBoundingBox box = boxOf(node);
     data->min = box.min();
     data->max = box.max();
@@ -173,7 +194,7 @@ MUserData* LuvLevelActorDrawOverride::prepareForDraw(const MDagPath& objPath, co
 void LuvLevelActorDrawOverride::addUIDrawables(const MDagPath&, MHWRender::MUIDrawManager& dm,
                                                const MHWRender::MFrameContext&, const MUserData* userData) {
     const auto* data = dynamic_cast<const DrawData*>(userData);
-    if (!data) return;
+    if (!data || !data->shown) return;
     const MPoint center = (data->min + data->max) * 0.5;
     const MVector half = (data->max - data->min) * 0.5;
     dm.beginDrawable();
@@ -183,7 +204,282 @@ void LuvLevelActorDrawOverride::addUIDrawables(const MDagPath&, MHWRender::MUIDr
     dm.endDrawable();
 }
 
+bool LuvLevelActorDrawOverride::userSelect(const MHWRender::MSelectionInfo& selectInfo,
+                                           const MHWRender::MDrawContext& context, const MDagPath& objPath,
+                                           const MUserData*, MSelectionList& selectionList,
+                                           MPointArray& worldSpaceHitPts) {
+    if (!LuvConnection::get().isConnected()) return false;
+    // UE answers for the view it draws: the live panel's.
+    M3dView view = M3dView::active3dView();
+    if (view.renderOverrideName() != "liveUnrealViewportOverride") return false;
+    unsigned int x = 0, y = 0, w = 0, h = 0;
+    int ox = 0, oy = 0, vw = 0, vh = 0;
+    if (!selectInfo.selectRect(x, y, w, h) || !context.getViewportDimensions(ox, oy, vw, vh) || vw <= 0 || vh <= 0)
+        return false;
+    // Maya's rectangle starts at the bottom left; UE's at the top left.
+    const double x0 = (double(x) - ox) / vw, x1 = (double(x) + w - ox) / vw;
+    const double y0 = 1.0 - (double(y) + h - oy) / vh, y1 = 1.0 - (double(y) - oy) / vh;
+    const bool single = selectInfo.singleSelection();
+    const std::vector<levelPick::Hit>* hits = levelPick::cachedPick(x0, y0, x1, y1, single);
+    static std::vector<levelPick::Hit> fresh;
+    if (!hits) {
+        if (!levelPick::pick(x0, y0, x1, y1, single, fresh)) return false;
+        hits = &fresh;
+    }
+    const std::string guid = MPlug(objPath.node(), LuvLevelActorNode::aActorGuid).asString().asUTF8();
+    for (const levelPick::Hit& hit : *hits) {
+        if (hit.guid != guid) continue;
+        selectionList.add(objPath);
+        worldSpaceHitPts.append(MPoint(hit.point[0], hit.point[1], hit.point[2]));
+        return true;
+    }
+    return false;
+}
+
 namespace levelActors {
+
+const char* const kGroupName = "UE_Level";
+
+namespace {
+
+struct ListEntry {
+    std::string guid, label, path, folder;
+    double world[4][4];
+    double boundsMin[3], boundsMax[3];
+};
+
+struct ListState {
+    std::vector<ListEntry> upserts;
+    std::vector<std::string> removed;
+    bool done = false;
+    uint32_t doneCount = 0;
+    bool scheduled = false;
+    std::set<std::string> listed;  // GUIDs of the list being received
+    std::chrono::steady_clock::time_point firstAt;
+    bool timing = false;
+};
+ListState gList;
+
+MObject nodeAt(const std::string& path) {
+    MSelectionList list;
+    if (list.add(MString(path.c_str())) != MS::kSuccess) return MObject();
+    MDagPath dag;
+    if (list.getDagPath(0, dag) != MS::kSuccess) return MObject();
+    return dag.node();
+}
+
+// A child transform of `parent` named `name`, made when missing.
+MObject childTransform(const MObject& parent, const std::string& parentPath, const std::string& name) {
+    MObject found = nodeAt(parentPath + "|" + name);
+    if (!found.isNull()) return found;
+    MDagModifier mod;
+    MObject made = mod.createNode("transform", parent);
+    mod.renameNode(made, MString(name.c_str()));
+    mod.doIt();
+    return made;
+}
+
+std::string groupPath() { return std::string("|") + kGroupName; }
+
+MObject groupNode() {
+    MObject group = nodeAt(groupPath());
+    if (!group.isNull()) return group;
+    MDagModifier mod;
+    group = mod.createNode("transform", MObject::kNullObj);
+    mod.renameNode(group, kGroupName);
+    mod.doIt();
+    return group;
+}
+
+// The transform for an outliner folder ("Lighting/Sky") inside the group.
+MObject folderNode(const std::string& folder, std::map<std::string, MObject>& made) {
+    auto known = made.find(folder);
+    if (known != made.end()) return known->second;
+    MObject node = groupNode();
+    std::string path = groupPath();
+    size_t start = 0;
+    while (start < folder.size()) {
+        size_t end = folder.find('/', start);
+        if (end == std::string::npos) end = folder.size();
+        if (end > start) {
+            const std::string name = nodeNameFor(folder.substr(start, end - start));
+            node = childTransform(node, path, name);
+            path += "|" + name;
+        }
+        start = end + 1;
+    }
+    made[folder] = node;
+    return node;
+}
+
+bool insideGroup(const MDagPath& transform) {
+    const std::string path = transform.fullPathName().asUTF8();
+    const std::string prefix = groupPath() + "|";
+    return path.compare(0, prefix.size(), prefix) == 0;
+}
+
+std::map<std::string, MDagPath> shapesByGuid() {
+    std::map<std::string, MDagPath> out;
+    for (MItDependencyNodes it(MFn::kPluginLocatorNode); !it.isDone(); it.next()) {
+        MObject node = it.thisNode();
+        LuvLevelActorValues values;
+        MDagPath path;
+        if (LuvLevelActorNode::read(node, values) && values.guid.size() == 32 &&
+            MDagPath::getAPathTo(node, path) == MS::kSuccess)
+            out.emplace(values.guid, path);
+    }
+    return out;
+}
+
+void setString(const MObject& node, const MObject& attr, const std::string& text) {
+    MString value;
+    value.setUTF8(text.c_str());
+    MPlug(node, attr).setString(value);
+}
+
+void setDouble3(const MObject& node, const MObject& attr, const double v[3]) {
+    MPlug plug(node, attr);
+    for (unsigned i = 0; i < 3; ++i) plug.child(i).setDouble(v[i]);
+}
+
+void setWorld(const MObject& transform, const double world[4][4]) {
+    MMatrix m(world);
+    MDagPath path;
+    if (MDagPath::getAPathTo(transform, path) != MS::kSuccess) return;
+    const MMatrix parent = path.exclusiveMatrix();
+    MFnTransform(path).set(MTransformationMatrix(m * parent.inverse()));
+}
+
+void applyList() {
+    gList.scheduled = false;
+    std::vector<ListEntry> upserts;
+    upserts.swap(gList.upserts);
+    std::vector<std::string> removed;
+    removed.swap(gList.removed);
+    const bool done = gList.done;
+    gList.done = false;
+
+    std::map<std::string, MDagPath> shapes = shapesByGuid();
+    std::map<std::string, MObject> folders;
+    // New nodes go in with one modifier: a large level makes thousands.
+    struct Made {
+        const ListEntry* entry;
+        MObject transform, shape;
+    };
+    std::vector<Made> made;
+    MDagModifier create;
+    for (const ListEntry& e : upserts) {
+        gList.listed.insert(e.guid);
+        const std::string name = nodeNameFor(e.label.empty() ? e.guid : e.label);
+        auto it = shapes.find(e.guid);
+        if (it == shapes.end()) {
+            const MObject parent = folderNode(e.folder, folders);
+            Made m{&e, create.createNode("transform", parent), MObject()};
+            create.renameNode(m.transform, MString(name.c_str()));
+            m.shape = create.createNode(LuvLevelActorNode::kId, m.transform);
+            create.renameNode(m.shape, MString((name + "Shape").c_str()));
+            made.push_back(m);
+            continue;
+        }
+        const MObject shape = it->second.node();
+        setString(shape, LuvLevelActorNode::aActorLabel, e.label);
+        setString(shape, LuvLevelActorNode::aActorPath, e.path);
+        setDouble3(shape, LuvLevelActorNode::aBoundsMin, e.boundsMin);
+        setDouble3(shape, LuvLevelActorNode::aBoundsMax, e.boundsMax);
+        MDagPath transform = it->second;
+        transform.pop();
+        if (!insideGroup(transform)) continue;  // the user's own place for it
+        MFnDagNode fn(transform);
+        if (std::string(fn.name().asUTF8()).rfind(name, 0) != 0) fn.setName(MString(name.c_str()));
+        const MObject folder = folderNode(e.folder, folders);
+        if (fn.parent(0) != folder) {
+            MDagModifier move;
+            move.reparentNode(transform.node(), folder);
+            move.doIt();
+        }
+    }
+    if (!made.empty()) create.doIt();
+    for (const Made& m : made) {
+        setString(m.shape, LuvLevelActorNode::aActorGuid, m.entry->guid);
+        setString(m.shape, LuvLevelActorNode::aActorLabel, m.entry->label);
+        setString(m.shape, LuvLevelActorNode::aActorPath, m.entry->path);
+        setDouble3(m.shape, LuvLevelActorNode::aBoundsMin, m.entry->boundsMin);
+        setDouble3(m.shape, LuvLevelActorNode::aBoundsMax, m.entry->boundsMax);
+        setWorld(m.transform, m.entry->world);
+    }
+
+    // Gone from the level: removed, or left out of a complete list.
+    std::set<std::string> gone(removed.begin(), removed.end());
+    if (done) {
+        for (const auto& [guid, path] : shapes)
+            if (!gList.listed.count(guid)) gone.insert(guid);
+    }
+    MDagModifier remove;
+    bool removing = false;
+    for (const std::string& guid : gone) {
+        auto it = shapes.find(guid);
+        if (it == shapes.end()) continue;
+        MDagPath transform = it->second;
+        transform.pop();
+        if (!insideGroup(transform)) continue;
+        remove.deleteNode(transform.node());
+        removing = true;
+    }
+    if (removing) remove.doIt();
+    if (done) {
+        gList.listed.clear();
+        if (gList.timing) {
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gList.firstAt).count();
+            char text[160];
+            std::snprintf(text, sizeof text, "Live Unreal Viewport: %u UE level actors listed under |%s (%.0f ms).",
+                          gList.doneCount, kGroupName, ms);
+            MGlobal::displayInfo(text);
+            gList.timing = false;
+        }
+    }
+}
+
+void applyOnIdle(void*) { applyList(); }
+
+// Events are read while Maya draws, when the scene must not change.
+void scheduleApply() {
+    if (MGlobal::mayaState() != MGlobal::kInteractive) {
+        applyList();
+        return;
+    }
+    if (gList.scheduled) return;
+    gList.scheduled = true;
+    MGlobal::executeTaskOnIdle(applyOnIdle, nullptr, MGlobal::kHighIdlePriority);
+}
+
+}  // namespace
+
+void onListed(const std::string& guid, const std::string& label, const std::string& path, const std::string& folder,
+              const double world[4][4], const double boundsMin[3], const double boundsMax[3]) {
+    if (guid.size() != 32) return;
+    if (!gList.timing) {
+        gList.timing = true;
+        gList.firstAt = std::chrono::steady_clock::now();
+    }
+    ListEntry e{guid, label, path, folder, {}, {}, {}};
+    std::memcpy(e.world, world, sizeof e.world);
+    std::memcpy(e.boundsMin, boundsMin, sizeof e.boundsMin);
+    std::memcpy(e.boundsMax, boundsMax, sizeof e.boundsMax);
+    gList.upserts.push_back(std::move(e));
+    scheduleApply();
+}
+
+void onRemoved(const std::string& guid) {
+    gList.removed.push_back(guid);
+    scheduleApply();
+}
+
+void onListDone(uint32_t count) {
+    gList.done = true;
+    gList.doneCount = count;
+    scheduleApply();
+}
 
 uint64_t beginImport() {
     static uint64_t next = 0;

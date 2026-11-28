@@ -18,6 +18,7 @@
 #include "LuvCameraPull.h"
 #include "LuvConnection.h"
 #include "LuvGeometry.h"
+#include "LuvLevelPick.h"
 #include "LuvMaterialAttrs.h"
 #include "LuvRenderOverride.h"
 #include "LuvRequestBuilder.h"
@@ -43,6 +44,7 @@ const char* kPullCamera[] = {"-pc", "-pullCamera"};
 const char* kLoadLevel[] = {"-ll", "-loadLevel"};
 const char* kPickAsset[] = {"-pa", "-pickAsset"};
 const char* kImportUeActors[] = {"-iua", "-importUeActors"};
+const char* kPickUeActors[] = {"-pua", "-pickUeActors"};
 const char* kPickCallback[] = {"-pcb", "-pickCallback"};
 const char* kSettingsNode[] = {"-sn", "-settingsNode"};
 const char* kRenderWarmup[] = {"-rw", "-renderWarmup"};
@@ -280,6 +282,7 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kPullCamera[0], kPullCamera[1], MSyntax::kString);
     syntax.addFlag(kPickAsset[0], kPickAsset[1], MSyntax::kString);
     syntax.addFlag(kImportUeActors[0], kImportUeActors[1]);
+    syntax.addFlag(kPickUeActors[0], kPickUeActors[1], MSyntax::kString);
     syntax.addFlag(kPickCallback[0], kPickCallback[1], MSyntax::kString);
     syntax.addFlag(kLoadLevel[0], kLoadLevel[1], MSyntax::kString);
     syntax.addFlag(kSettingsNode[0], kSettingsNode[1]);
@@ -624,6 +627,33 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         tracker.queueCommand(protocol::CommandKind::OpenAssetPicker, id, kind.asUTF8());
         if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
         setResult(int(id));
+        return MS::kSuccess;
+    }
+    if (db.isFlagSet(kPickUeActors[0])) {
+        // "x0 y0 x1 y1 s": asks UE which level actors its last image shows in
+        // that rectangle (0..1 from the top-left corner; s = 1 for a click),
+        // as a click in the live view does. Returns their GUIDs, then the
+        // round trip in ms as the last item.
+        MString rect;
+        db.getFlagArgument(kPickUeActors[0], 0, rect);
+        MStringArray words;
+        rect.split(' ', words);
+        if (!connection.session() || words.length() != 5) {
+            displayError(connection.session() ? "-pickUeActors needs five numbers: x0 y0 x1 y1 single"
+                                              : "not connected to UE");
+            return MS::kFailure;
+        }
+        std::vector<levelPick::Hit> hits;
+        double ms = 0.0;
+        if (!levelPick::pick(words[0].asDouble(), words[1].asDouble(), words[2].asDouble(), words[3].asDouble(),
+                             words[4].asInt() != 0, hits, &ms)) {
+            displayError("UE did not answer the pick");
+            return MS::kFailure;
+        }
+        MStringArray out;
+        for (const levelPick::Hit& hit : hits) out.append(MString(hit.guid.c_str()));
+        out.append(MString() + ms);
+        setResult(out);
         return MS::kSuccess;
     }
     if (db.isFlagSet(kImportUeActors[0])) {

@@ -23,6 +23,7 @@
 #include "LuvBake.h"
 #include "LuvCameraPull.h"
 #include "LuvLevel.h"
+#include "LuvLevelPick.h"
 #include "LuvProperties.h"
 #include "LuvIpcInclude.h"
 #include "LuvLog.h"
@@ -392,6 +393,16 @@ void FLuvSession::Tick(float DeltaTime)
 		FLuvLevelActors::FOut LevelOut;
 		LevelActors.Tick(FPlatformTime::Seconds(), LevelOut);
 		PostLevelActorEvents(LevelOut, {});
+		FLuvLevelList::FOut ListOut;
+		LevelList.Tick(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr, Replica ? Replica->GetRoot() : nullptr,
+			FPlatformTime::Seconds(), ListOut);
+		LevelListPending.Upserts.Append(MoveTemp(ListOut.Upserts));
+		LevelListPending.Removed.Append(MoveTemp(ListOut.Removed));
+		if (ListOut.ListDone >= 0)
+		{
+			LevelListPending.ListDone = ListOut.ListDone;
+		}
+		PostLevelList();
 	}
 	// Texture and GPU cache files edited on disk while in use: their
 	// materials and meshes take the new data with Maya's next redraw.
@@ -504,6 +515,9 @@ void FLuvSession::OnDisconnected()
 	Status.bPlayblast = false;
 	bHoldingFrame = false;
 	LevelActors.Reset();  // the actors stay where they are
+	LevelList.Stop();
+	LevelListPending = FLuvLevelList::FOut();
+	bLevelListPieceOut = false;
 	if (Replica)
 	{
 		Replica->Clear();
@@ -565,7 +579,9 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	FString LevelPath;
 	int32 CameraPulls = 0;
 	TArray<uint64> ActorImports;
+	TArray<TPair<uint64, FString>> ActorPicks;
 	View.Seq = Header->seq;
+	bLevelListPieceOut = false;  // a new request: Maya took the events posted before it
 	View.bDeterministic = (Header->flags & kRequestDeterministic) != 0;
 	bool bHaveView = false;
 	double Fps = 0.0;
@@ -633,6 +649,14 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			{
 				ActorImports.Add(C->targetId);
 			}
+			else if (C->command == uint32(CommandKind::PickLevelActors))
+			{
+				std::string_view Rect;
+				if (stringInRecord(Reader, Record, C->argument) && Reader.string(C->argument, Rect))
+				{
+					ActorPicks.Emplace(C->targetId, LuvProperties::ToString(Rect));
+				}
+			}
 			else if (C->command == uint32(CommandKind::ListMaterials))
 			{
 				std::string_view Folder;
@@ -676,6 +700,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	if (bHaveView)
 	{
 		LastUp = View.Up;
+		LastView = View;
 	}
 	const FLuvPlayblast::FFrame Frame =
 		Playblast.OnRequest((Header->flags & kRequestPlayblast) != 0, Fps, EngineWarmup, bCameraCutFlag);
@@ -710,6 +735,8 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 		if (Header->flags & kRequestFullSync)
 		{
 			LevelActors.Reset();  // every node binds again and takes its actor's place
+			LevelList.Start();    // and Maya hears the level list again
+			LevelListPending = FLuvLevelList::FOut();
 		}
 		FLuvLevelActors::FOut LevelOut;
 		LevelActors.Update(GEditor ? GEditor->GetEditorWorldContext().World() : nullptr, Replica->LevelActorNodes(),
@@ -812,6 +839,10 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			WriteMaterialEvents(W, Applied);
 		});
 	}
+	if (ActorPicks.Num() > 0)
+	{
+		PostLevelPicks(LastView, ActorPicks);  // a pick comes alone: the view last drawn
+	}
 	Status.LastApplyMs = (FPlatformTime::Seconds() - ApplyStart) * 1000.0;
 	// Requests applied but not rendered add to the next rendered frame's time.
 	ApplyMsSinceRender += Status.LastApplyMs;
@@ -882,6 +913,40 @@ void FLuvSession::PostMaterialLists()
 	});
 }
 
+namespace
+{
+void WriteLevelActorInfo(RecordWriter& W, uint64 PickId, const FLuvLevelActorInfo& Info, LuvCoords::EMayaUp Up)
+{
+	LevelActorInfoEvent* E = W.begin<LevelActorInfoEvent>();
+	const StringRef Guid = W.appendString(ToUtf8(Info.Guid));
+	const StringRef Label = W.appendString(ToUtf8(Info.Label));
+	const StringRef Path = W.appendString(ToUtf8(Info.Path));
+	const StringRef Folder = W.appendString(ToUtf8(Info.Folder));
+	if (E)
+	{
+		E->pickId = PickId;
+		E->actorGuid = Guid;
+		E->label = Label;
+		E->actorPath = Path;
+		E->folder = Folder;
+		LuvCoords::MatrixToMaya(Info.World.ToMatrixWithScale(), Up, E->world.m);
+		// The box's corners in Maya's axes: still a box along the axes.
+		FBox Maya(ForceInit);
+		if (Info.LocalBounds.IsValid)
+		{
+			Maya += LuvCoords::PointToMaya(Info.LocalBounds.Min, Up);
+			Maya += LuvCoords::PointToMaya(Info.LocalBounds.Max, Up);
+		}
+		for (int32 Axis = 0; Axis < 3; ++Axis)
+		{
+			E->boundsMin[Axis] = Maya.IsValid ? Maya.Min[Axis] : 1.0;
+			E->boundsMax[Axis] = Maya.IsValid ? Maya.Max[Axis] : -1.0;
+		}
+	}
+	W.end(E);
+}
+}  // namespace
+
 void FLuvSession::PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 	const TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>>& Imports)
 {
@@ -905,31 +970,7 @@ void FLuvSession::PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 		{
 			for (const FLuvLevelActorInfo& Info : Import.Value)
 			{
-				LevelActorInfoEvent* E = W.begin<LevelActorInfoEvent>();
-				const StringRef Guid = W.appendString(ToUtf8(Info.Guid));
-				const StringRef Label = W.appendString(ToUtf8(Info.Label));
-				const StringRef Path = W.appendString(ToUtf8(Info.Path));
-				if (E)
-				{
-					E->pickId = Import.Key;
-					E->actorGuid = Guid;
-					E->label = Label;
-					E->actorPath = Path;
-					LuvCoords::MatrixToMaya(Info.World.ToMatrixWithScale(), Up, E->world.m);
-					// The box's corners in Maya's axes: still a box along the axes.
-					FBox Maya(ForceInit);
-					if (Info.LocalBounds.IsValid)
-					{
-						Maya += LuvCoords::PointToMaya(Info.LocalBounds.Min, Up);
-						Maya += LuvCoords::PointToMaya(Info.LocalBounds.Max, Up);
-					}
-					for (int32 Axis = 0; Axis < 3; ++Axis)
-					{
-						E->boundsMin[Axis] = Maya.IsValid ? Maya.Min[Axis] : 1.0;
-						E->boundsMax[Axis] = Maya.IsValid ? Maya.Max[Axis] : -1.0;
-					}
-				}
-				W.end(E);
+				WriteLevelActorInfo(W, Import.Key, Info, Up);
 			}
 		}
 		for (const TPair<uint64, FTransform>& Moved : Out.Moved)
@@ -954,6 +995,117 @@ void FLuvSession::PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 			W.end(E);
 		}
 	});
+}
+
+void FLuvSession::PostLevelList()
+{
+	if (!Server || bLevelListPieceOut || LevelListPending.IsEmpty())
+	{
+		return;
+	}
+	// About 400 bytes an actor: a piece stays well inside the event area.
+	constexpr int32 PieceActors = 600;
+	const int32 Count = FMath::Min(PieceActors, LevelListPending.Upserts.Num());
+	const bool bLast = Count == LevelListPending.Upserts.Num();
+	const LuvCoords::EMayaUp Up = LastUp;
+	const FLuvLevelList::FOut& Pending = LevelListPending;
+	const bool bPosted = Server->postEvents([&Pending, Count, bLast, Up](RecordWriter& W)
+	{
+		for (int32 I = 0; I < Count; ++I)
+		{
+			WriteLevelActorInfo(W, 0, Pending.Upserts[I], Up);
+		}
+		if (!bLast)
+		{
+			return;
+		}
+		for (const FString& Gone : Pending.Removed)
+		{
+			LevelActorRemovedEvent* E = W.begin<LevelActorRemovedEvent>();
+			const StringRef Guid = W.appendString(ToUtf8(Gone));
+			if (E)
+			{
+				E->actorGuid = Guid;
+			}
+			W.end(E);
+		}
+		if (Pending.ListDone >= 0)
+		{
+			LevelActorListDoneEvent* E = W.begin<LevelActorListDoneEvent>();
+			if (E)
+			{
+				E->count = uint32(Pending.ListDone);
+			}
+			W.end(E);
+		}
+	});
+	if (!bPosted)
+	{
+		return;  // the area is full: again after Maya's next request
+	}
+	bLevelListPieceOut = true;
+	LevelListPending.Upserts.RemoveAt(0, Count);
+	if (bLast)
+	{
+		if (LevelListPending.ListDone >= 0)
+		{
+			UE_LOG(LogLiveUnrealViewport, Log, TEXT("level list sent to Maya: %d actors"), LevelListPending.ListDone);
+		}
+		LevelListPending = FLuvLevelList::FOut();
+	}
+}
+
+void FLuvSession::PostLevelPicks(const FLuvViewRequest& View, const TArray<TPair<uint64, FString>>& Picks)
+{
+	UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	const AActor* Root = Replica ? Replica->GetRoot() : nullptr;
+	const LuvCoords::EMayaUp Up = LastUp;
+	for (const TPair<uint64, FString>& Pick : Picks)
+	{
+		const double Start = FPlatformTime::Seconds();
+		FIntRect Rect;
+		bool bSingle = false;
+		TArray<FLuvPickHit> Hits;
+		if (LuvLevelPick::ParseRect(Pick.Value, View.Width, View.Height, Rect, bSingle))
+		{
+			Hits = LuvLevelPick::Pick(World, View, Rect, bSingle, Root);
+		}
+		TArray<TPair<FString, FVector>> Found;
+		for (const FLuvPickHit& Hit : Hits)
+		{
+			if (const AActor* Actor = Hit.Actor.Get())
+			{
+				Found.Emplace(Actor->GetActorGuid().ToString(EGuidFormats::Digits), LuvCoords::PointToMaya(Hit.Hit, Up));
+			}
+		}
+		const uint64 PickId = Pick.Key;
+		Server->postEvents([&Found, PickId](RecordWriter& W)
+		{
+			for (const TPair<FString, FVector>& Hit : Found)
+			{
+				LevelActorPickEvent* E = W.begin<LevelActorPickEvent>();
+				const StringRef Guid = W.appendString(ToUtf8(Hit.Key));
+				if (E)
+				{
+					E->pickId = PickId;
+					E->actorGuid = Guid;
+					E->hit[0] = Hit.Value.X;
+					E->hit[1] = Hit.Value.Y;
+					E->hit[2] = Hit.Value.Z;
+				}
+				W.end(E);
+			}
+			LevelActorPickDoneEvent* Done = W.begin<LevelActorPickDoneEvent>();
+			if (Done)
+			{
+				Done->pickId = PickId;
+				Done->count = uint32(Found.Num());
+			}
+			W.end(Done);
+		});
+		UE_LOG(LogLiveUnrealViewport, Verbose, TEXT("pick %s: %d level actors in %.1f ms"), *Pick.Value, Found.Num(),
+			(FPlatformTime::Seconds() - Start) * 1000.0);
+	}
 }
 
 void FLuvSession::PostPicks()

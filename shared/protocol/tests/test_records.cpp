@@ -821,12 +821,32 @@ TEST_CASE("records: LevelActor and its events round-trip; a GUID of the wrong le
     info->world.m[3][0] = 100.0;
     info->boundsMin[0] = -50.0;
     info->boundsMax[0] = 50.0;
+    info->folder = w.appendString("Props/Chairs");
     w.end(info);
     auto* moved = w.begin<LevelActorMovedEvent>();
     REQUIRE(moved);
     moved->id = 7;
     moved->world.m[3][2] = -25.0;
     w.end(moved);
+    auto* removed = w.begin<LevelActorRemovedEvent>();
+    REQUIRE(removed);
+    removed->actorGuid = w.appendString("00000000000000000000000000000001");
+    w.end(removed);
+    auto* listDone = w.begin<LevelActorListDoneEvent>();
+    REQUIRE(listDone);
+    listDone->count = 12;
+    w.end(listDone);
+    auto* pick = w.begin<LevelActorPickEvent>();
+    REQUIRE(pick);
+    pick->pickId = 9;
+    pick->actorGuid = w.appendString("FEDCBA9876543210FEDCBA9876543210");
+    pick->hit[1] = 42.5;
+    w.end(pick);
+    auto* pickDone = w.begin<LevelActorPickDoneEvent>();
+    REQUIRE(pickDone);
+    pickDone->pickId = 9;
+    pickDone->count = 1;
+    w.end(pickDone);
     REQUIRE(w.ok());
 
     RecordReader rd(block.data(), w.used(), 0, w.recordCount());
@@ -856,11 +876,34 @@ TEST_CASE("records: LevelActor and its events round-trip; a GUID of the wrong le
     std::string_view label;
     REQUIRE(rd.string(i->label, label));
     CHECK(label == "Chair_3");
+    std::string_view folder;
+    REQUIRE(rd.string(i->folder, folder));
+    CHECK(folder == "Props/Chairs");
 
     REQUIRE(rd.next(rv));
     const auto* m = rv.as<LevelActorMovedEvent>();
     REQUIRE(m);
     CHECK(m->id == 7);
     CHECK(m->world.m[3][2] == -25.0);
+
+    REQUIRE(rd.next(rv));
+    CHECK(validLevelActorRemoved(rd, rv));
+    REQUIRE(rd.next(rv));
+    const auto* ld = rv.as<LevelActorListDoneEvent>();
+    REQUIRE(ld);
+    CHECK(ld->count == 12);
+    REQUIRE(rd.next(rv));
+    const auto* p = rv.as<LevelActorPickEvent>();
+    REQUIRE(p);
+    CHECK(validLevelActorPick(rd, rv));
+    CHECK(p->pickId == 9);
+    CHECK(p->hit[1] == 42.5);
+    const_cast<LevelActorPickEvent*>(p)->actorGuid.byteLength = 3;
+    CHECK_FALSE(validLevelActorPick(rd, rv));
+    REQUIRE(rd.next(rv));
+    const auto* pd = rv.as<LevelActorPickDoneEvent>();
+    REQUIRE(pd);
+    CHECK(pd->pickId == 9);
+    CHECK(pd->count == 1);
     CHECK_FALSE(rd.next(rv));
 }

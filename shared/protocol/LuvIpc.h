@@ -216,7 +216,7 @@ inline u32 responseRegionBytes(u32 width, u32 height, u32 eventBytes) {
     return alignUp(sizeof(ResponseHeader), 256) + slot * kSlotCount + eventBytes;
 }
 
-inline constexpr u32 kDefaultEventBytes = 64 * 1024;
+inline constexpr u32 kDefaultEventBytes = 1024 * 1024;  // room for a piece of a large level list
 
 // One image slot as seen by either side.
 struct SlotView {

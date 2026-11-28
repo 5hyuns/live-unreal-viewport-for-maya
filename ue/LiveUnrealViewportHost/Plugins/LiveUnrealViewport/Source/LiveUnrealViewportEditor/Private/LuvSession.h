@@ -21,6 +21,7 @@
 #include "LuvCoords.h"
 #include "LuvFrameRenderer.h"
 #include "LuvLevelActors.h"
+#include "LuvLevelList.h"
 #include "LuvMaterialSlots.h"
 #include "LuvPlayblast.h"
 #include "LuvSceneReplica.h"
@@ -103,6 +104,12 @@ private:
 	// actors selected in UE), and level actor node errors.
 	void PostLevelActorEvents(const FLuvLevelActors::FOut& Out,
 		const TArray<TPair<uint64, TArray<FLuvLevelActorInfo>>>& Imports);
+	// The level list (asked for by each full sync) in pieces: one piece waits
+	// for Maya to take it before the next goes, so the event area keeps room
+	// for answers to Maya's clicks.
+	void PostLevelList();
+	// Answers Command(PickLevelActors) for the request's view.
+	void PostLevelPicks(const FLuvViewRequest& View, const TArray<TPair<uint64, FString>>& Picks);
 	// Playblast lockstep: waits until Maya's next request is queued; leaves
 	// the playblast state when none comes within FLuvPlayblast::kIdleSeconds.
 	void WaitForNextPlayblastRequest();
@@ -120,6 +127,10 @@ private:
 	TUniquePtr<FLuvWorldAdvance> WorldAdvance;
 	TUniquePtr<FLuvAssetPicker> AssetPicker;
 	FLuvLevelActors LevelActors;
+	FLuvLevelList LevelList;
+	FLuvViewRequest LastView;  // of the last request with a view: what Maya shows
+	FLuvLevelList::FOut LevelListPending;  // not posted yet
+	bool bLevelListPieceOut = false;        // a piece Maya has not taken yet
 	TArray<FString> MaterialListFolders;  // Command(ListMaterials) not answered yet
 	FLuvMaterialListWatch MaterialListWatch;
 	TQueue<FIoEvent, EQueueMode::Spsc> IoEvents;

@@ -205,6 +205,10 @@ enum class RecordType : u16 {
     AssetPicked = 0x88,   // 2.6
     LevelActorInfo = 0x89,   // 2.8
     LevelActorMoved = 0x8A,  // 2.8
+    LevelActorRemoved = 0x8B,   // 2.8
+    LevelActorListDone = 0x8C,  // 2.8
+    LevelActorPick = 0x8D,      // 2.8
+    LevelActorPickDone = 0x8E,  // 2.8
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -493,6 +497,16 @@ static_assert(sizeof(LevelActorRecord) == 40);
 // ImportSelectedActors (2.8): targetId = Maya's pick id; UE answers with one
 // LevelActorInfo event per actor selected in its editor (a Log warning when
 // none is).
+// The level list (2.8): with every full sync (kRequestFullSync) UE sends one
+// LevelActorInfo event (pickId 0) per actor listed in its outliner, over one
+// or more responses, then one LevelActorListDone; afterwards it tells actors
+// added (LevelActorInfo), renamed or moved to another folder (LevelActorInfo
+// again) and deleted (LevelActorRemoved) on its own.
+// PickLevelActors (2.8): targetId = Maya's pick id, argument = "x0 y0 x1 y1 s":
+// the rectangle in the request's view, 0..1 from the top-left corner, and s = 1
+// for a single click (only the actor under the rectangle's centre). UE answers
+// in the response to that request with one LevelActorPick event per level actor
+// seen in the rectangle, then one LevelActorPickDone.
 enum class CommandKind : u32 {
     BakeToStaticMesh = 0,
     LoadLevel = 1,
@@ -501,6 +515,7 @@ enum class CommandKind : u32 {
     ListMaterials = 4,
     OpenAssetPicker = 5,
     ImportSelectedActors = 6,
+    PickLevelActors = 7,
 };
 inline constexpr std::string_view kAssetKindLevel = "level";              // UWorld
 inline constexpr std::string_view kAssetKindTexture = "texture";          // UTexture
@@ -641,7 +656,9 @@ static_assert(sizeof(AssetPickedEvent) == 24);
 // UE's answer to Command(ImportSelectedActors), one per selected actor: its
 // GUID, label (outliner name) and path name, its world matrix in Maya's
 // convention, and the box around its components in the actor's own space,
-// in Maya's axes (min > max when the actor has no bounds). Added in 2.8.
+// in Maya's axes (min > max when the actor has no bounds), and its outliner
+// folder ("Lighting/Sky", empty at the top). pickId 0 = an entry of the level
+// list (sent with each full sync). Added in 2.8.
 struct LevelActorInfoEvent {
     static constexpr RecordType kType = RecordType::LevelActorInfo;
     RecordHeader header;
@@ -652,8 +669,9 @@ struct LevelActorInfoEvent {
     Matrix44d world;
     double boundsMin[3];
     double boundsMax[3];
+    StringRef folder;
 };
-static_assert(sizeof(LevelActorInfoEvent) == 216);
+static_assert(sizeof(LevelActorInfoEvent) == 224);
 
 // A LevelActor node's actor was placed by UE rather than by Maya (moved in
 // UE's editor, undone there, or found elsewhere than the node when it was
@@ -665,6 +683,46 @@ struct LevelActorMovedEvent {
     Matrix44d world;
 };
 static_assert(sizeof(LevelActorMovedEvent) == 144);
+
+// A listed level actor was deleted in UE (or its level unloaded). Added in 2.8.
+struct LevelActorRemovedEvent {
+    static constexpr RecordType kType = RecordType::LevelActorRemoved;
+    RecordHeader header;
+    StringRef actorGuid;
+};
+static_assert(sizeof(LevelActorRemovedEvent) == 16);
+
+// The level list a full sync asked for is complete: `count`
+// actors were listed; Maya drops list entries it did not hear about. Added in 2.8.
+struct LevelActorListDoneEvent {
+    static constexpr RecordType kType = RecordType::LevelActorListDone;
+    RecordHeader header;
+    u32 count;
+    u32 reserved;
+};
+static_assert(sizeof(LevelActorListDoneEvent) == 16);
+
+// One level actor seen in the rectangle of Command(PickLevelActors): its GUID
+// and the point hit under the rectangle (Maya world space, cm). Added in 2.8.
+struct LevelActorPickEvent {
+    static constexpr RecordType kType = RecordType::LevelActorPick;
+    RecordHeader header;
+    u64 pickId;
+    StringRef actorGuid;
+    double hit[3];
+};
+static_assert(sizeof(LevelActorPickEvent) == 48);
+
+// Command(PickLevelActors) is answered: `count` LevelActorPick events came
+// before this one (0 = no level actor in the rectangle). Added in 2.8.
+struct LevelActorPickDoneEvent {
+    static constexpr RecordType kType = RecordType::LevelActorPickDone;
+    RecordHeader header;
+    u64 pickId;
+    u32 count;
+    u32 reserved;
+};
+static_assert(sizeof(LevelActorPickDoneEvent) == 24);
 
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;
@@ -1053,7 +1111,18 @@ inline bool validLevelActor(const RecordReader& rd, const RecordView& rv) {
 inline bool validLevelActorInfo(const RecordReader& rd, const RecordView& rv) {
     const auto* e = rv.as<LevelActorInfoEvent>();
     return e && e->actorGuid.byteLength == 32 && stringInRecord(rd, rv, e->actorGuid) &&
-           stringInRecord(rd, rv, e->label) && stringInRecord(rd, rv, e->actorPath);
+           stringInRecord(rd, rv, e->label) && stringInRecord(rd, rv, e->actorPath) &&
+           stringInRecord(rd, rv, e->folder);
+}
+
+inline bool validLevelActorRemoved(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<LevelActorRemovedEvent>();
+    return e && e->actorGuid.byteLength == 32 && stringInRecord(rd, rv, e->actorGuid);
+}
+
+inline bool validLevelActorPick(const RecordReader& rd, const RecordView& rv) {
+    const auto* e = rv.as<LevelActorPickEvent>();
+    return e && e->actorGuid.byteLength == 32 && stringInRecord(rd, rv, e->actorGuid);
 }
 
 inline bool validMaterialSlot(const RecordReader& rd, const RecordView& rv) {
