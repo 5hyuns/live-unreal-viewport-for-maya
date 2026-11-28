@@ -61,6 +61,10 @@ std::deque<std::pair<uint64_t, double>> gSentFrames;
 // Draws since the plugin loaded, and the draw each request went out in.
 uint64_t gDrawIndex = 0;
 std::deque<std::pair<uint64_t, uint64_t>> gSentDraws;
+// The last UE frame shown: its request and the Maya frame that request was
+// sent at (-1 when no longer known).
+uint64_t gShownSeq = 0;
+double gShownMayaFrame = -1.0;
 
 void rememberSentFrame(uint64_t seq) {
     gSentFrames.emplace_back(seq, MAnimControl::currentTime().value());
@@ -1039,6 +1043,10 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
         gStats.total.ueCopyMs += slot.timing.copyMs;
         gStats.total.ueGpuMs += slot.gpuMs;
         shownSeq_ = slot.seq;
+        gShownSeq = slot.seq;
+        gShownMayaFrame = -1.0;
+        for (const auto& [seq, sentFrame] : gSentFrames)
+            if (seq == slot.seq) gShownMayaFrame = sentFrame;
     }
 
     MStatus status;
@@ -1179,18 +1187,19 @@ MString verboseStatus() {
     const Counters& t = gStats.total;
     const Counters& s = gStats.lastSecond;
     const double len = gStats.lastSecondLength;
-    char text[896];
+    char text[1024];
     std::snprintf(text, sizeof(text),
                   "draws=%llu requests=%llu ueFrames=%llu gpuFrames=%llu extractMsTotal=%.3f writeMsTotal=%.3f ueApplyMsTotal=%.3f "
                   "ueRenderMsTotal=%.3f ueReadbackMsTotal=%.3f ueCopyMsTotal=%.3f ueGpuMsTotal=%.3f uploadMsTotal=%.3f lagDrawsTotal=%.1f drawFps=%.1f ueFps=%.1f extractMs=%.2f writeMs=%.2f "
-                  "ueApplyMs=%.2f ueRenderMs=%.2f ueReadbackMs=%.2f lastSentSeq=%llu",
+                  "ueApplyMs=%.2f ueRenderMs=%.2f ueReadbackMs=%.2f lastSentSeq=%llu shownSeq=%llu shownFrame=%.3f",
                   (unsigned long long)t.draws, (unsigned long long)t.requests, (unsigned long long)t.ueFrames,
                   (unsigned long long)t.gpuFrames,
                   t.extractMs, t.writeMs, t.ueApplyMs, t.ueRenderMs, t.ueReadbackMs, t.ueCopyMs, t.ueGpuMs, t.uploadMs, t.lagDraws,
                   len > 0.0 ? double(s.draws) / len : 0.0, len > 0.0 ? double(s.ueFrames) / len : 0.0,
                   average(s.extractMs, s.requests), average(s.writeMs, s.requests), average(s.ueApplyMs, s.ueFrames),
                   average(s.ueRenderMs, s.ueFrames), average(s.ueReadbackMs, s.ueFrames),
-                  (unsigned long long)(gSentFrames.empty() ? 0 : gSentFrames.back().first));
+                  (unsigned long long)(gSentFrames.empty() ? 0 : gSentFrames.back().first),
+                  (unsigned long long)gShownSeq, gShownMayaFrame);
     return MString(text);
 }
 
