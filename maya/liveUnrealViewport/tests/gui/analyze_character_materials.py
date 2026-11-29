@@ -6,7 +6,8 @@ and the colour UE drew there (named as in analyze_materials.py). Pass when,
 with the automatic match on, every group holds what is expected and every
 face shows its material's colour (red / green / blue; the face without a UE
 material shows the default: a dim gray the sky light tints, no channel above 150). A run with LUV_MATERIAL_SYNC=off is
-printed as the "before" image and never passes.
+printed as the "before" image and never passes. In the UE edit phases
+M_LuvTestRed shows the colour UE gave it (yellow).
 """
 import json
 import os
@@ -18,8 +19,9 @@ from analyze_materials import mean_color, name_of  # noqa: E402
 COLOR = {"M_LuvTestRed": "red", "M_LuvTestGreen": "green", "M_LuvTestBlue": "blue", "": "gray"}
 
 
-def colour_for(path):
-    return COLOR.get(path.rsplit("/", 1)[-1].split(".")[0], "other")
+def colour_for(path, recolour=None):
+    name = path.rsplit("/", 1)[-1].split(".")[0]
+    return (recolour or {}).get(name) or COLOR.get(name, "other")
 
 
 def main(folder):
@@ -38,7 +40,7 @@ def main(folder):
                 got = name_of(mean_color(entry["frame"], face["pixel"])) if "frame" in entry else "no-frame"
                 if got in ("gray", "other") and max(mean_color(entry["frame"], face["pixel"])) < 150:
                     got = "gray"  # the default material (gray, tinted by the sky light)
-                want = colour_for(face["expected"])
+                want = colour_for(face["expected"], entry.get("recolour"))
                 ok = face["material"] == face["expected"] and got == want
                 cells.append("%-5s%s" % (got, "" if ok else "(!%s)" % want))
                 if not ok:

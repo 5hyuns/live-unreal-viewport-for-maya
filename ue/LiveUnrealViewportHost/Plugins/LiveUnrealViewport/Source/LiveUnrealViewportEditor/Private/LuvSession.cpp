@@ -268,6 +268,15 @@ bool FLuvSession::Start()
 			Playblast.OnWorldTick();
 		}
 	});
+	PropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddLambda(
+		[this](UObject* Object, FPropertyChangedEvent&) {
+			// The replica's own objects are transient; they change with Maya's requests.
+			if (Status.bConnected && Object && !Object->HasAnyFlags(RF_Transient) &&
+				!Object->IsIn(GetTransientPackage()))
+			{
+				bEditorChanged = true;
+			}
+		});
 
 	IoRunnable = MakeUnique<FIoRunnable>(*this);
 	HeartbeatRunnable = MakeUnique<FHeartbeatRunnable>(*this);
@@ -311,6 +320,9 @@ void FLuvSession::Stop()
 	bHoldingFrame = false;
 	FWorldDelegates::OnWorldTickStart.Remove(WorldTickHandle);
 	WorldTickHandle.Reset();
+	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(PropertyChangedHandle);
+	PropertyChangedHandle.Reset();
+	bEditorChanged = false;
 	EndThrottleOverride();
 	EndLowLatency();
 	WorldAdvance.Reset();
@@ -382,6 +394,13 @@ void FLuvSession::Tick(float DeltaTime)
 	}
 	const bool bCompiling = GShaderCompilingManager && GShaderCompilingManager->IsCompiling();
 	Server->setBusy(bCompiling ? BusyReason::ShaderCompile : BusyReason::None);
+	// Shaders finished compiling (a material edited in UE): the new look
+	// goes to Maya with the next render.
+	if (bWasCompiling && !bCompiling && Status.bConnected)
+	{
+		bEditorChanged = true;
+	}
+	bWasCompiling = bCompiling;
 	if (Renderer)
 	{
 		Renderer->Poll();
@@ -458,6 +477,7 @@ void FLuvSession::Tick(float DeltaTime)
 		Pending.Add(MoveTemp(Event));
 	}
 
+	const uint64 RendersBefore = RenderCount;
 	for (int32 Index = 0; Index < Pending.Num(); ++Index)
 	{
 		const std::vector<std::byte>& Bytes = Pending[Index].Bytes;
@@ -466,6 +486,7 @@ void FLuvSession::Tick(float DeltaTime)
 		const bool bDeterministic = (Header->flags & kRequestDeterministic) != 0;
 		HandleRequest(Bytes, bLast || bDeterministic);
 	}
+	RenderEditorChange(RenderCount != RendersBefore, bCompiling);
 	Status.bPlayblast = Playblast.IsActive();
 	if (Playblast.IsActive() && !bHoldingFrame)
 	{
@@ -1182,6 +1203,30 @@ void FLuvSession::PostPicks()
 	});
 }
 
+void FLuvSession::RenderEditorChange(bool bRenderedRequest, bool bCompiling)
+{
+	if (!bEditorChanged || bCompiling)
+	{
+		return;  // a material still compiling: rendered once it is done
+	}
+	if (bRenderedRequest)
+	{
+		bEditorChanged = false;  // Maya's own request showed the change
+		return;
+	}
+	if (!Status.bConnected || Playblast.IsActive() || bHoldingFrame || LastView.bDeterministic ||
+		LastView.Width == 0 || LastView.Height == 0 || LastView.Width > 16384 || LastView.Height > 16384)
+	{
+		return;
+	}
+	bEditorChanged = false;
+	// The image keeps the request's sequence number: Maya tells it apart by
+	// the slot it arrives in.
+	FLuvViewRequest View = LastView;
+	View.bCameraCut = false;
+	RenderView(View);
+}
+
 void FLuvSession::RenderView(FLuvViewRequest& View)
 {
 	if (!Renderer)
@@ -1192,6 +1237,7 @@ void FLuvSession::RenderView(FLuvViewRequest& View)
 	View.ApplyMs = ApplyMsSinceRender;
 	ApplyMsSinceRender = 0.0;
 	const uint64 Ticket = Renderer->Render(View);
+	++RenderCount;
 	if (View.bDeterministic && Ticket != 0)
 	{
 		Renderer->WaitForFrame(Ticket, 30.0);

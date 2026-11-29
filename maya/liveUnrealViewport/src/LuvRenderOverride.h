@@ -95,6 +95,8 @@ private:
     static inline uint64_t nextSeq_ = 1;  // one count for every request Maya sends
     uint64_t connectionId_ = 0;
     uint64_t shownSeq_ = 0;
+    static constexpr uint32_t kNoSlot = ~0u;
+    uint32_t shownSlot_ = kNoSlot;  // the response slot shownSeq_ came in
     bool showImage_ = false;
     MString destination_;  // the panel this draw is for
     // UE renders one view, so one panel shows it: the live panel. Another

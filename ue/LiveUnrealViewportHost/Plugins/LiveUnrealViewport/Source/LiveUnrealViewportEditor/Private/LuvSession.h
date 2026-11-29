@@ -146,6 +146,16 @@ private:
 	FAppTimeStep AppTimeStep;
 	FLuvPlayblast Playblast{AppTimeStep};
 	FDelegateHandle WorldTickHandle;
+	// An edit made in the editor (a property, a material recompiled) while
+	// Maya is connected: the last view is rendered again without waiting for
+	// Maya's next request, which only comes when Maya redraws.
+	FDelegateHandle PropertyChangedHandle;
+	bool bEditorChanged = false;
+	bool bWasCompiling = false;
+	uint64 RenderCount = 0;  // frames handed to the renderer
+	// Renders LastView again when the editor changed something and no
+	// request of Maya's was rendered this tick.
+	void RenderEditorChange(bool bRenderedRequest, bool bCompiling);
 	// First playblast frame held back while the engine warm-up ticks run.
 	bool bHoldingFrame = false;
 	uint32 HoldTicksLeft = 0;

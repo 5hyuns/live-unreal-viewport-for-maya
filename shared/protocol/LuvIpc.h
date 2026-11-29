@@ -744,6 +744,8 @@ public:
 
     // Takes the newest frame if UE published one. Returns the slot Maya now
     // holds (possibly the same one as before). Empty before the first frame.
+    // A new frame always comes in another slot than the one held, also when
+    // UE renders the same request again (it keeps the request's seq).
     SlotView acquireLatest() {
         if (!refreshResponse()) return {};
         auto* h = reinterpret_cast<ResponseHeader*>(response_.data());

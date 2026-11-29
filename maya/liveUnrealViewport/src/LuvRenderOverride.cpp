@@ -987,6 +987,7 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
     if (connection.connectionId() != connectionId_) {
         connectionId_ = connection.connectionId();
         shownSeq_ = 0;
+        shownSlot_ = kNoSlot;
         lastRequestHash_ = 0;
         settleSent_ = false;
         gStats.reset();
@@ -1019,13 +1020,15 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
         sendInteractive(*session, frame);
     }
 
-    // Show the newest finished frame. A frame of another size was rendered
-    // for another viewport (or before a resize) and is not shown here.
+    // Show the newest finished frame (a new request's, or an image UE
+    // rendered again for an edit made in UE: same number, another slot).
+    // A frame of another size was rendered for another viewport (or before
+    // a resize) and is not shown here.
     int viewX = 0, viewY = 0, viewWidth = 0, viewHeight = 0;
     frame.getViewportDimensions(viewX, viewY, viewWidth, viewHeight);
     const ipc::SlotView slot = session->acquireLatest();
     bool shown = false;
-    if (slot && slot.seq != shownSeq_ && int(slot.width) == viewWidth && int(slot.height) == viewHeight) {
+    if (slot && (slot.seq != shownSeq_ || slot.index != shownSlot_) && int(slot.width) == viewWidth && int(slot.height) == viewHeight) {
         const auto uploadStart = std::chrono::steady_clock::now();
         if (slot.gpuValue != 0) {
             shown = quad_->uploadGpu(slot, session->control());
@@ -1051,6 +1054,7 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
         gStats.total.ueCopyMs += slot.timing.copyMs;
         gStats.total.ueGpuMs += slot.gpuMs;
         shownSeq_ = slot.seq;
+        shownSlot_ = slot.index;
         gShownSeq = slot.seq;
         gShownMayaFrame = -1.0;
         for (const auto& [seq, sentFrame] : gSentFrames)
@@ -1105,6 +1109,7 @@ bool LuvRenderOverride::takesLivePanel(const MString& destination) {
         !panelShowsOverride(livePanel_, name())) {
         livePanel_ = destination;
         shownSeq_ = 0;  // the image held is the previous panel's view
+        shownSlot_ = kNoSlot;
         lastRequestHash_ = 0;
         settleSent_ = false;
         return true;

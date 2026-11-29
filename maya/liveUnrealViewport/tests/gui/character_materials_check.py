@@ -16,13 +16,20 @@ Phases, each saving UE's frame to <out>/<phase>/:
   reload   unloads and loads heroB's reference
   manual   picks M_LuvTestBlue by hand for heroA's red group, then runs the
            automatic match again (the pick stays)
+  ueEdit   (with LUV_UE_TRIGGER) M_LuvTestRed's colour is changed to yellow in
+           UE by Scripts/material_edit_watch.py while Maya does nothing: no
+           redraw is forced, the frame kept is the one the panel shows. Its
+           red faces must turn yellow without the user touching Maya.
+  ueEditDrawn  the same after Maya draws again
 With LUV_MATERIAL_SYNC=off the automatic match is off for the run (the
 "before" image: every face shows the default material).
 
 Started by tools/run-e2e-check.ps1 -Script character_materials_check.py -Level /Game/LuvTests/L_MaterialTest.
+For the UE edit phases add -UeArgs '-ExecCmds="py <repo>/ue/LiveUnrealViewportHost/Scripts/material_edit_watch.py"'
+with LUV_UE_TRIGGER set to a file path in the environment (UE and Maya both read it).
 Score with: python maya/liveUnrealViewport/tests/gui/analyze_character_materials.py <output folder>
 
-Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT (output folder), LUV_GUI_SCRIPT.
+Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT (output folder), LUV_GUI_SCRIPT, LUV_UE_TRIGGER.
 """
 import json
 import os
@@ -56,6 +63,8 @@ ROWS = {"heroA": 130.0, "heroB": 0.0, "heroC": -130.0}
 DISTANCE = 800.0
 SETTLE = 6.0  # seconds after a change before the frame is kept (shaders may compile)
 TIMEOUT = 20.0
+TRIGGER = os.environ.get("LUV_UE_TRIGGER", "")
+EDITED = "yellow"  # the colour M_LuvTestRed gets in UE in the edit phases
 
 
 def pixel_of(x, y):
@@ -109,7 +118,7 @@ class Check(object):
         self.timer.timeout.connect(self.tick)
         self.asset = os.path.join(OUT, "character.ma").replace("\\", "/")
         self.rows = ["heroA", "heroB"]
-        self.plan = ["auto", "added", "reload", "manual"]
+        self.plan = ["auto", "added", "reload", "manual"] + (["ueEdit", "ueEditDrawn"] if TRIGGER else [])
 
     def start(self):
         try:
@@ -152,22 +161,32 @@ class Check(object):
             sync.set_manual("heroA:blinn1SG", MATERIALS + "M_LuvTestBlue.M_LuvTestBlue")
             if SYNC_ON:
                 sync.auto_match()
+        elif phase == "ueEdit":
+            for leftover in (TRIGGER, TRIGGER + ".done"):
+                if os.path.exists(leftover):
+                    os.remove(leftover)
+            self.status_before = cmds.liveUnrealViewport(status=True)
+            with open(TRIGGER, "w") as f:
+                f.write("1 1 0")
         os.makedirs(os.path.join(OUT, phase), exist_ok=True)
         cmds.liveUnrealViewport(debugSaveFrame=os.path.join(OUT, phase))  # arms the copy
 
     def expected(self, ns, column):
         _name, _group, _shader, ue = FACES[column]
-        if self.phase == "manual" and ns == "heroA" and column == 0:
+        if self.phase in ("manual", "ueEdit", "ueEditDrawn") and ns == "heroA" and column == 0:
             return MATERIALS + "M_LuvTestBlue.M_LuvTestBlue"
         return ue if SYNC_ON else ""
 
     def groups_ready(self):
+        if self.phase == "ueEdit":
+            return os.path.exists(TRIGGER + ".done")  # UE took the edit
         return all(material_of("%s:%s" % (ns, FACES[c][1])) == self.expected(ns, c)
                    for ns in self.rows for c in range(4))
 
     def tick(self):
         try:
-            cmds.refresh(currentView=True, force=True)
+            if self.phase != "ueEdit":  # the edit phase leaves Maya alone
+                cmds.refresh(currentView=True, force=True)
             now = time.time()
             if self.ready_at is None and (self.groups_ready() or now - self.phase_start > TIMEOUT):
                 self.ready_at = now
@@ -196,7 +215,13 @@ class Check(object):
                                   "expected": self.expected(ns, c),
                                   "state": sync.state("%s:%s" % (ns, FACES[c][1]))} for c in range(4)]
         folder = os.path.join(OUT, self.phase)
-        cmds.refresh(currentView=True, force=True)
+        if self.phase in ("ueEdit", "ueEditDrawn"):
+            entry["recolour"] = {"M_LuvTestRed": EDITED}
+        if self.phase == "ueEdit":
+            entry["status_before"] = self.status_before
+            entry["status_after"] = cmds.liveUnrealViewport(status=True)
+        else:
+            cmds.refresh(currentView=True, force=True)
         reply = cmds.liveUnrealViewport(debugSaveFrame=folder)
         entry["saved"] = reply
         if reply != "none":
