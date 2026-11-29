@@ -28,7 +28,7 @@ TAutoConsoleVariable<int32> CVarPauseViewportsDuringPlayback(TEXT("luv.PauseLeve
 
 const FText& PlaybackOverrideName()
 {
-	static const FText Name = LOCTEXT("RealtimeOverridePlayback", "Live Unreal Viewport (Maya playing)");
+	static const FText Name = LOCTEXT("RealtimeOverridePlayback", "Live Unreal Viewport (playing)");
 	return Name;
 }
 

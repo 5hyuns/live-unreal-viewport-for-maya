@@ -368,6 +368,7 @@ void FLuvSession::RunIo()
 		}
 		KnownPid = Server->clientPid();
 		Event.ClientPid = KnownPid;
+		Event.ClientName = UTF8_TO_TCHAR(Server->clientDisplayName().c_str());
 		Event.ReceivedSeconds = FPlatformTime::Seconds();
 		IoEvents.Enqueue(MoveTemp(Event));
 		IoEventQueued->Trigger();
@@ -473,7 +474,7 @@ void FLuvSession::Tick(float DeltaTime)
 			{
 				OnDisconnected();
 			}
-			OnConnected(Event.ClientPid);
+			OnConnected(Event.ClientPid, Event.ClientName);
 		}
 		Pending.Add(MoveTemp(Event));
 	}
@@ -517,10 +518,22 @@ void FLuvSession::WaitForNextPlayblastRequest()
 	}
 }
 
-void FLuvSession::OnConnected(uint32 Pid)
+namespace
+{
+FString GClientName;
+}
+
+FString LuvClientName()
+{
+	return GClientName.IsEmpty() ? FString(TEXT("Maya")) : GClientName;
+}
+
+void FLuvSession::OnConnected(uint32 Pid, const FString& ClientName)
 {
 	Status.bConnected = true;
 	Status.MayaPid = Pid;
+	Status.ClientName = ClientName;
+	GClientName = ClientName;
 	BeginThrottleOverride();
 	BeginLowLatency();
 	if (!WorldAdvance)
@@ -530,14 +543,16 @@ void FLuvSession::OnConnected(uint32 Pid)
 	WorldAdvance->Begin();
 	Status.WorldAdvanceMode = WorldAdvance->ActiveMode();
 	MaterialListWatch.Start();
-	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya connected (pid %u)."), Pid);
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s connected (pid %u)."), *ClientName, Pid);
 }
 
 void FLuvSession::OnDisconnected()
 {
-	UE_LOG(LogLiveUnrealViewport, Log, TEXT("Maya disconnected (pid %u)."), Status.MayaPid);
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s disconnected (pid %u)."), *LuvClientName(), Status.MayaPid);
 	Status.bConnected = false;
 	Status.MayaPid = 0;
+	Status.ClientName.Reset();
+	GClientName.Reset();
 	MaterialListWatch.Stop();
 	Playblast.OnDisconnect();
 	Status.bPlayblast = false;

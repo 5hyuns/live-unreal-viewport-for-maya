@@ -45,6 +45,7 @@ struct FLuvSessionStatus
 	bool bStarted = false;
 	bool bConnected = false;
 	uint32 MayaPid = 0;
+	FString ClientName;  // "Maya 2026", "Blender 5.3.0"; empty while not connected
 	uint64 LastSeq = 0;
 	uint32 Width = 0;
 	uint32 Height = 0;
@@ -56,6 +57,10 @@ struct FLuvSessionStatus
 	int32 WorldAdvanceMode = 0;
 	bool bPlayblast = false;
 };
+
+// Name of the connected client application for user-facing text ("Maya 2026",
+// "Blender 5.3.0"), or "Maya" while none is connected. Game thread.
+FString LuvClientName();
 
 class FLuvSession : public FTickableEditorObject
 {
@@ -81,6 +86,7 @@ private:
 		enum class EKind : uint8 { Request, Disconnected };
 		EKind Kind = EKind::Request;
 		uint32 ClientPid = 0;
+		FString ClientName;  // as the client named itself, "Maya" for clients before protocol 2.12
 		double ReceivedSeconds = 0.0;  // FPlatformTime::Seconds() when the IO thread took the request
 		std::vector<std::byte> Bytes;
 	};
@@ -91,7 +97,7 @@ private:
 	void RunIo();
 	void RunHeartbeat();
 
-	void OnConnected(uint32 Pid);
+	void OnConnected(uint32 Pid, const FString& ClientName);
 	void OnDisconnected();
 	// Applies the request to the replicated scene; renders it when bRender.
 	void HandleRequest(const std::vector<std::byte>& Bytes, bool bRender);

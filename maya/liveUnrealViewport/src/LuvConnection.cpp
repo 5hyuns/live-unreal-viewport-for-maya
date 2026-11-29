@@ -94,6 +94,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
     disconnect();  // clears a session whose UE went away, or leaves for another editor
 
     auto client = std::make_unique<ipc::ClientSession>();
+    client->setClientInfo("Maya", MGlobal::mayaVersion().asUTF8());
     const std::wstring suffix = suffixFromEnvironment();
     ipc::ConnectResult r = uePid ? client->connectTo(uePid, suffix) : client->connect(suffix);
     if (r == ipc::ConnectResult::SeveralServers) {

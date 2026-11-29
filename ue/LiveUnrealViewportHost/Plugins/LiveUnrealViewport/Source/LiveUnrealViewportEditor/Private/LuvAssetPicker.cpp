@@ -7,6 +7,7 @@
 #include "IContentBrowserSingleton.h"
 #include "LuvLog.h"
 #include "LuvProtocolInclude.h"
+#include "LuvSession.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/CoreMisc.h"
 #include "Modules/ModuleManager.h"
@@ -147,7 +148,7 @@ void FLuvAssetPicker::UpdateTitle()
 {
 	if (Window.IsValid())
 	{
-		Window->SetTitle(FText::Format(LOCTEXT("Title", "Pick {0} for Maya"), KindLabel(CurrentKind)));
+		Window->SetTitle(FText::Format(LOCTEXT("Title", "Pick {0} for {1}"), KindLabel(CurrentKind), FText::FromString(LuvClientName())));
 	}
 }
 

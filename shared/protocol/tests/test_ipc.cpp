@@ -394,3 +394,47 @@ TEST_CASE("ipc: an editor of another protocol version is found and named") {
     REQUIRE(server.start(sfx));
     CHECK(find().pid == 0);
 }
+
+TEST_CASE("ipc: the client names itself; a client without a name is Maya") {
+    std::wstring sfx = tools::uniqueSuffix(L"Name");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+
+    auto sendOne = [&](ipc::ClientSession& client) {
+        REQUIRE(client.tryAcquireSend(1000));
+        RecordWriter w = beginRequest(client.requestData(), client.requestCapacity());
+        REQUIRE(finishRequest(w, 1, kRequestFullSync));
+        client.submit();
+        REQUIRE(server.waitForRequest(1000) == ipc::WaitResult::Signaled);
+        std::vector<std::byte> buf;
+        REQUIRE(server.takeRequest(buf));
+    };
+
+    ipc::ClientSession blender;
+    blender.setClientInfo("Blender", "5.3.0");
+    REQUIRE(blender.connect(sfx) == ipc::ConnectResult::Ok);
+    sendOne(blender);
+    CHECK(server.clientName() == "Blender");
+    CHECK(server.clientVersion() == "5.3.0");
+    CHECK(server.clientDisplayName() == "Blender 5.3.0");
+    std::vector<ipc::ServerInfo> servers = ipc::listServers(sfx);
+    REQUIRE(servers.size() == 1);
+    CHECK(servers[0].clientName == "Blender");
+    CHECK(servers[0].clientVersion == "5.3.0");
+
+    // The server clears the name when the client leaves, so a client that
+    // writes none (a Maya before 2.12) is not shown with the last one's name.
+    blender.disconnect();
+    CHECK(server.waitForRequest(50) == ipc::WaitResult::PeerDied);
+    CHECK(server.control()->clientName[0] == '\0');
+    CHECK(server.control()->clientVersion[0] == '\0');
+    ipc::ClientSession unnamed;
+    REQUIRE(unnamed.connect(sfx) == ipc::ConnectResult::Ok);
+    sendOne(unnamed);
+    CHECK(server.clientName().empty());
+    CHECK(server.clientDisplayName() == "Maya");
+
+    CHECK(ipc::clientDisplayName("Maya", "2026") == "Maya 2026");
+    CHECK(ipc::clientDisplayName("", "2026") == "Maya 2026");
+    CHECK(ipc::clientDisplayName("Blender", "") == "Blender");
+}

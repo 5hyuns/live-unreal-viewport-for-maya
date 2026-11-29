@@ -40,9 +40,11 @@ using u64 = std::uint64_t;
 // actors Maya moved in UE. 2.10: no camera properties: UE takes depth of
 // field and motion blur from its level; Maya's camera gives the view's
 // position, rotation and projection only. 2.11: no view options: UE renders
-// with its level's own effects and exposure.
+// with its level's own effects and exposure. 2.12: the control block names
+// the connected client application and its version (shown by UE); an empty
+// name means Maya.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 11;
+inline constexpr u16 kVersionMinor = 12;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -137,7 +139,12 @@ struct ControlBlock {
     // magic: shown to the user when choosing among editors.
     char projectName[64];   // e.g. "MyGame"
     char projectFile[512];  // full path of the .uproject file
-    u8 reserved[4096 - 248 - 576];
+    // The connected client application (2.12), UTF-8, NUL-terminated,
+    // written by the client before it stores its process id; UE clears both
+    // when the client leaves. Empty = Maya (clients before 2.12).
+    char clientName[32];     // e.g. "Maya", "Blender"
+    char clientVersion[32];  // e.g. "2026", "5.3.0"
+    u8 reserved[4096 - 248 - 576 - 64];
 };
 static_assert(sizeof(ControlBlock) == 4096);
 static_assert(offsetof(ControlBlock, mayaGpu) == 56);
@@ -145,6 +152,8 @@ static_assert(offsetof(ControlBlock, gpuGen) == 120);
 static_assert(offsetof(ControlBlock, mayaFenceHandle) == 240);
 static_assert(offsetof(ControlBlock, projectName) == 248);
 static_assert(offsetof(ControlBlock, projectFile) == 312);
+static_assert(offsetof(ControlBlock, clientName) == 824);
+static_assert(offsetof(ControlBlock, clientVersion) == 856);
 static_assert(offsetof(ControlBlock, heartbeat) == 24);
 static_assert(offsetof(ControlBlock, reqGen) == 32);
 static_assert(offsetof(ControlBlock, lastConsumedSeq) == 48);

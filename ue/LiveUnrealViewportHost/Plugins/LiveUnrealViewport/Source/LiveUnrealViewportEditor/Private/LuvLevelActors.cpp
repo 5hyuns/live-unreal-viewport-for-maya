@@ -13,6 +13,7 @@
 #include "UObject/Package.h"
 #include "LuvLevelList.h"
 #include "LuvLog.h"
+#include "LuvSession.h"
 #include "ScopedTransaction.h"
 
 #define LOCTEXT_NAMESPACE "LiveUnrealViewport"
@@ -136,7 +137,7 @@ void FLuvLevelActors::SetActor(FBinding& Binding, const FTransform& World, doubl
 		}
 		// One undo step per drag: the state before the drag is kept by
 		// Modify(); the later changes of the drag go in without one.
-		const FScopedTransaction Transaction(LOCTEXT("MoveFromMaya", "Move from Maya"));
+		const FScopedTransaction Transaction(FText::Format(LOCTEXT("MoveFromClient", "Move from {0}"), FText::FromString(LuvClientName())));
 		Actor->Modify();
 		if (USceneComponent* RootComponent = Actor->GetRootComponent())
 		{

@@ -275,7 +275,16 @@ struct ServerInfo {
     u16 versionMinor = 0;
     std::string projectName;
     std::string projectFile;
+    std::string clientName;  // of the connected client (2.12); empty: none, or a Maya before 2.12
+    std::string clientVersion;
 };
+
+// How UE shows a client: "Maya 2026", "Blender 5.3.0"; "Maya" when the client
+// did not name itself (clients before 2.12).
+inline std::string clientDisplayName(const std::string& name, const std::string& version) {
+    if (name.empty()) return version.empty() ? std::string("Maya") : "Maya " + version;
+    return version.empty() ? name : name + " " + version;
+}
 
 // Every running editor whose session objects exist under this suffix,
 // ordered by process id. Each process is probed by the name its control
@@ -302,6 +311,10 @@ inline std::vector<ServerInfo> listServers(const std::wstring& suffix = {}) {
         info.versionMinor = c->versionMinor;
         info.projectName = fieldText(c->projectName, sizeof c->projectName);
         info.projectFile = fieldText(c->projectFile, sizeof c->projectFile);
+        if (info.mayaPid != 0) {
+            info.clientName = fieldText(c->clientName, sizeof c->clientName);
+            info.clientVersion = fieldText(c->clientVersion, sizeof c->clientVersion);
+        }
         servers.push_back(std::move(info));
     }
     std::sort(servers.begin(), servers.end(), [](const ServerInfo& a, const ServerInfo& b) { return a.pid < b.pid; });
@@ -399,6 +412,11 @@ public:
     ControlBlock* control() const { return reinterpret_cast<ControlBlock*>(control_.data()); }
     bool connected() const { return bool(client_); }
     u32 clientPid() const { return clientPid_; }
+    // The connected client's name and version as it wrote them (2.12); both
+    // empty for a Maya before 2.12. Read when the client attaches.
+    const std::string& clientName() const { return clientName_; }
+    const std::string& clientVersion() const { return clientVersion_; }
+    std::string clientDisplayName() const { return ipc::clientDisplayName(clientName_, clientVersion_); }
 
     void heartbeat() { atomicIncrement(control()->heartbeat); }
     void setBusy(BusyReason r) { atomicStore(control()->busyReason, u32(r)); }
@@ -540,10 +558,14 @@ public:
     void dropClient() {
         client_.reset();
         clientPid_ = 0;
+        clientName_.clear();
+        clientVersion_.clear();
         request_.close();
         requestGen_ = 0;
         if (control_) {
             ControlBlock* c = control();
+            std::memset(c->clientName, 0, sizeof c->clientName);
+            std::memset(c->clientVersion, 0, sizeof c->clientVersion);
             atomicStore(c->mayaPid, 0u);
             atomicStore(c->state, u32(SessionState::Idle));
         }
@@ -587,6 +609,11 @@ private:
     void attachClient(u32 pid) {
         client_ = Handle(OpenProcess(SYNCHRONIZE, FALSE, pid));
         clientPid_ = pid;
+        // The client wrote its name before its process id, which was read
+        // with acquire order, so the name is complete here.
+        const ControlBlock* c = control();
+        clientName_ = fieldText(c->clientName, sizeof c->clientName);
+        clientVersion_ = fieldText(c->clientVersion, sizeof c->clientVersion);
         request_.close();
         requestGen_ = 0;
         atomicStore(control()->state, u32(SessionState::Connected));
@@ -599,6 +626,8 @@ private:
     Event requestReady_, requestConsumed_, frameReady_;
     Handle client_;
     u32 clientPid_ = 0;
+    std::string clientName_;
+    std::string clientVersion_;
     u32 requestGen_ = 0;
     u32 responseGen_ = 0;
     u32 writeSlot_ = 0;
@@ -622,6 +651,14 @@ enum class ConnectResult { Ok, NoServer, AlreadyAttached, VersionMismatch, Sever
 class ClientSession {
 public:
     ~ClientSession() { disconnect(); }
+
+    // Names this client application for UE (2.12), e.g. ("Maya", "2026") or
+    // ("Blender", "5.3.0"). Written on the next connect; at most 31 bytes
+    // each (UTF-8). Without it UE shows the client as Maya.
+    void setClientInfo(const std::string& name, const std::string& version) {
+        clientName_ = name;
+        clientVersion_ = version;
+    }
 
     // Connects to the one editor no other Maya is connected to.
     ConnectResult connect(const std::wstring& suffix = {}, u32 initialRequestBytes = 1u << 20) {
@@ -665,6 +702,8 @@ public:
         server_ = Handle(OpenProcess(SYNCHRONIZE, FALSE, c->uePid));
         if (!server_) return fail(ConnectResult::NoServer);
         if (!growRequest(initialRequestBytes)) return fail(ConnectResult::Failed);
+        copyText(c->clientName, sizeof c->clientName, clientName_);
+        copyText(c->clientVersion, sizeof c->clientVersion, clientVersion_);
         atomicStore(c->mayaPid, currentPid());
         lastHeartbeat_ = atomicLoad(c->heartbeat);
         lastHeartbeatTime_ = std::chrono::steady_clock::now();
@@ -872,6 +911,8 @@ private:
     Names names_;
     Handle lock_;
     bool lockHeld_ = false;
+    std::string clientName_;
+    std::string clientVersion_;
     Mapping control_;
     Mapping request_;
     Mapping response_;
