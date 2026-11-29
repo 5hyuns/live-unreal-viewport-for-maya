@@ -529,7 +529,7 @@ def _window_class():
             self.not_sent_card.form.addRow(not_sent_row)
             self._not_sent = None
 
-            note = QtWidgets.QLabel("Options are saved with the Maya scene.")
+            note = QtWidgets.QLabel("Scene options are saved with the Maya scene.")
             note.setObjectName("luvSubtle")
 
             content = QtWidgets.QWidget()
