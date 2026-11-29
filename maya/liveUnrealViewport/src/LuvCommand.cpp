@@ -347,6 +347,8 @@ MStatus LuvCommand::doIt(const MArgList& args) {
             LuvSceneTracker& tracker = LuvSceneTracker::get();
             if (!tracker.active()) tracker.start();
             tracker.queueCommand(protocol::CommandKind::ListMaterials, 0, "");
+            // The Live view asks UE for its first image now, not at the next user action.
+            if (MGlobal::mayaState() == MGlobal::kInteractive) M3dView::scheduleRefreshAllViews();
         }
         lastConnectError = error;
         if (!error.empty()) MGlobal::displayWarning(MString("Live Unreal Viewport: ") + error.c_str());
