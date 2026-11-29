@@ -43,7 +43,6 @@ public:
 	// Overwrites positions, tangents and (when the frame has them) indices.
 	void UpdateFrame_RenderThread(FRHICommandListBase& RHICmdList, const FLuvMeshFrameData& Frame);
 
-	uint32 GetNumVertices() const { return NumVertices; }
 	bool IsDeforming() const { return bDeforming; }
 
 	// FPrimitiveSceneProxy

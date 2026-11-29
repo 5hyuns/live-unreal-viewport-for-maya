@@ -108,7 +108,6 @@ void onPickDone(uint64_t pickId, uint32_t) {
     if (pickId == gPending.id) gPending.done = true;
 }
 
-double lastPickMs() { return gLastMs; }
 
 }  // namespace levelPick
 }  // namespace luv

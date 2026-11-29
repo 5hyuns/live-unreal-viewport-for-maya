@@ -66,7 +66,6 @@ std::string noEditorReason(const std::wstring& suffix) {
 
 }  // namespace
 
-std::string LuvConnection::whyNoEditor() { return noEditorReason(suffixFromEnvironment()); }
 
 LuvConnection& LuvConnection::get() {
     static LuvConnection instance;

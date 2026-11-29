@@ -29,7 +29,8 @@ add_library(liveUnrealViewport SHARED
   src/LuvGpuReceive.cpp
 )
 set_target_properties(liveUnrealViewport PROPERTIES PREFIX "" SUFFIX ".mll")
-target_include_directories(liveUnrealViewport PRIVATE "${MAYA_LOCATION}/include" src "${PROJECT_SOURCE_DIR}/third_party/xxhash" "${PROJECT_SOURCE_DIR}/shared/tools/common")
+target_include_directories(liveUnrealViewport SYSTEM PRIVATE "${MAYA_LOCATION}/include")
+target_include_directories(liveUnrealViewport PRIVATE src "${PROJECT_SOURCE_DIR}/third_party/xxhash" "${PROJECT_SOURCE_DIR}/shared/tools/common")
 target_link_directories(liveUnrealViewport PRIVATE "${MAYA_LOCATION}/lib")
 target_link_libraries(liveUnrealViewport PRIVATE luv_protocol OpenMaya OpenMayaUI OpenMayaRender OpenMayaAnim Foundation d3d11 dxgi)
 target_compile_definitions(liveUnrealViewport PRIVATE NT_PLUGIN REQUIRE_IOSTREAM _BOOL)

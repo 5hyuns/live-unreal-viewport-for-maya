@@ -39,7 +39,6 @@ public:
     // Drops everything opened for the connection.
     void reset();
 
-    uint64_t framesCopied() const { return framesCopied_; }
 
 private:
     struct Impl;

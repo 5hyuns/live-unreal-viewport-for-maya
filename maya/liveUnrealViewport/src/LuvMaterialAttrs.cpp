@@ -275,7 +275,6 @@ MStringArray ueMaterials() {
     return out;
 }
 
-bool ueMaterialsReceived() { return materialList().received; }
 
 void forgetUeMaterials() { materialList() = MaterialList{}; }
 

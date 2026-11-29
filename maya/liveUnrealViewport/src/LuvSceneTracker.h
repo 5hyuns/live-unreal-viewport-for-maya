@@ -197,7 +197,6 @@ public:
     // Names of the tracked meshes whose geometry or placement depends on time.
     std::vector<MString> timeDependentNames() const;
 
-    size_t nodeCount() const { return nodes_.size(); }
 
     // The id of the tracked mesh at this DAG path (as of the last update()),
     // or 0 when it is not streamed.

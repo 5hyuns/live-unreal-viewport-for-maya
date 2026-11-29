@@ -660,7 +660,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			else if (C->command == uint32(CommandKind::OpenAssetPicker))
 			{
 				std::string_view Word;
-				ELuvAssetKind Kind;
+				ELuvAssetKind Kind = ELuvAssetKind::Material;
 				if (stringInRecord(Reader, Record, C->argument) && Reader.string(C->argument, Word) &&
 					LuvAssetKindFromName(LuvProperties::ToString(Word), Kind))
 				{

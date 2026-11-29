@@ -19,12 +19,6 @@ TAutoConsoleVariable<int32> CVarWorldAdvance(TEXT("luv.WorldAdvance"), 2,
 	TEXT(" 2: invisible realtime viewport client (no extra rendering)"),
 	ECVF_Default);
 
-// Test aid: forces the level viewports out of Realtime mode while Maya is
-// connected, the state in which the world stops advancing on its own.
-TAutoConsoleVariable<int32> CVarDebugDisableViewportRealtime(TEXT("luv.Debug.DisableViewportRealtime"), 0,
-	TEXT("Test aid: 1 forces the level viewports out of Realtime mode while Maya is connected."),
-	ECVF_Default);
-
 TAutoConsoleVariable<int32> CVarPauseViewportsDuringPlayback(TEXT("luv.PauseLevelViewportsDuringPlayback"), 1,
 	TEXT("1: while Maya plays back and the editor is not the active application, the level viewports leave Realtime\n")
 	TEXT("mode (they stop redrawing the scene every editor frame) and come back when Maya stops or the editor is\n")
@@ -43,12 +37,6 @@ const FText& OverrideName()
 	static const FText Name = LOCTEXT("RealtimeOverride", "Live Unreal Viewport");
 	return Name;
 }
-
-const FText& DebugOverrideName()
-{
-	static const FText Name = LOCTEXT("RealtimeOverrideDebug", "Live Unreal Viewport (test)");
-	return Name;
-}
 }  // namespace
 
 FLuvWorldAdvance::~FLuvWorldAdvance()
@@ -63,15 +51,6 @@ void FLuvWorldAdvance::Begin()
 		return;
 	}
 	End();
-
-	if (CVarDebugDisableViewportRealtime.GetValueOnGameThread() != 0)
-	{
-		for (FLevelEditorViewportClient* Client : GEditor->GetLevelViewportClients())
-		{
-			Client->AddRealtimeOverride(false, DebugOverrideName());
-		}
-		bDebugOverrideAdded = true;
-	}
 
 	FullTickCount = 0;
 	TimeOnlyTickCount = 0;
@@ -97,8 +76,7 @@ void FLuvWorldAdvance::Begin()
 		TickClient = MakeUnique<FEditorViewportClient>(nullptr);
 		TickClient->SetRealtime(true);
 	}
-	UE_LOG(LogLiveUnrealViewport, Log, TEXT("World advancing mode %d%s."), Mode,
-		bDebugOverrideAdded ? TEXT(" (level viewports forced out of Realtime for testing)") : TEXT(""));
+	UE_LOG(LogLiveUnrealViewport, Log, TEXT("World advancing mode %d."), Mode);
 }
 
 void FLuvWorldAdvance::End()
@@ -122,14 +100,6 @@ void FLuvWorldAdvance::End()
 	}
 	TickClient.Reset();
 	SetMayaPlaying(false);
-	if (bDebugOverrideAdded)
-	{
-		for (FLevelEditorViewportClient* Client : GEditor->GetLevelViewportClients())
-		{
-			Client->RemoveRealtimeOverride(DebugOverrideName(), false);
-		}
-		bDebugOverrideAdded = false;
-	}
 	Mode = 0;
 }
 

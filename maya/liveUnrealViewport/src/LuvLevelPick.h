@@ -30,8 +30,6 @@ const std::vector<Hit>* cachedPick(double x0, double y0, double x1, double y1, b
 void onPickHit(uint64_t pickId, const std::string& guid, const double point[3]);
 void onPickDone(uint64_t pickId, uint32_t count);
 
-// The last pick's round trip (ms), for -status.
-double lastPickMs();
 
 }  // namespace levelPick
 }  // namespace luv

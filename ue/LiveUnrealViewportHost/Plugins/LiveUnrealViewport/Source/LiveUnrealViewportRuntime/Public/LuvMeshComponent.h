@@ -52,12 +52,8 @@ public:
 	// the transform): drawn with per-vertex velocity. A new topology clears it.
 	bool IsDeforming() const { return bDeforming; }
 
-	// How often the render resources were built from scratch (tests).
-	int32 GetRenderRebuildCount() const { return RenderRebuildCount; }
-
 	// Turns collision on (built from the current frame) or off.
 	void SetMayaCollision(bool bEnable);
-	bool HasMayaCollision() const { return bMayaCollision; }
 	// How often the collision was cooked (tests).
 	int32 GetCollisionCookCount() const { return CollisionCookCount; }
 	// True while a collision cook runs on a worker thread.

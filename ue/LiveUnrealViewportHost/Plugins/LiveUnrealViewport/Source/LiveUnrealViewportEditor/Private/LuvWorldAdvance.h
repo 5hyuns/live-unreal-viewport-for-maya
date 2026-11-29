@@ -29,13 +29,8 @@ public:
 
 	int32 ActiveMode() const { return Mode; }
 
-	// Editor world ticks seen since Begin(), by kind.
-	int32 FullTicks() const { return FullTickCount; }
-	int32 TimeOnlyTicks() const { return TimeOnlyTickCount; }
-
 private:
 	int32 Mode = 0;
-	bool bDebugOverrideAdded = false;
 	bool bPlaybackOverrideAdded = false;
 	TUniquePtr<FEditorViewportClient> TickClient;
 	FDelegateHandle TickHandle;
