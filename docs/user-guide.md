@@ -36,7 +36,7 @@ The viewport now shows UE's render from Maya's camera. **Stop Live** puts every 
 
 Below the button the panel has three folding sections of scene settings, **Unreal View** (open), **Render** and **Scene** (folded) (§9; the first change makes the scene's `luvSettings` node, starting from the values in use until then), and a fourth, **Not in Unreal**, listing what UE does not get (§3):
 
-- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Shutter from camera* sets the motion blur amount from the Maya camera's *Shutter Angle* (angle / 360: 180 degrees is UE's 0.5, Maya's default 144 is 0.4) instead of the level's amount; it applies to every camera you look through and to playblasts. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns every effect and *Auto exposure* back on, sets *Compensation* to 0 and *Fixed EV100* to 1, and turns *Shutter from camera* off. The options apply to playblasts too.
+- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns every effect and *Auto exposure* back on, and sets *Compensation* to 0 and *Fixed EV100* to 1. The options apply to playblasts too.
 - **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
 - **Scene:** *Send Maya lights to UE*, *Light intensity*, the *UE level* with *Open* (empty: the level open in UE), or *Pick in UE* to choose it in UE's asset picker (it opens right away), and *Save UE level with Maya scene* (saving the Maya scene also saves, in UE, the level actors moved from Maya; §8).
 
@@ -98,7 +98,7 @@ Each Maya shading group can point at a UE material asset, with parameter values 
 
 - **Level:** `liveUnrealViewport -loadLevel /Game/Maps/MyLevel` asks UE to open that level and stores it on the scene settings node, so the scene opens the same level when it connects again.
 - **UE's asset picker from a script:** `liveUnrealViewport -pickAsset level|texture|engineActor -pickCallback "import mymodule; mymodule.picked"` opens UE's asset picker for that kind of asset (over Maya) and returns a pick id; when you choose an asset, the callable is called with its object path. Closing the picker calls nothing.
-- **Depth of field:** the Maya camera's *Depth of Field*, *F Stop* and *Focus Distance* (Attribute Editor > camera shape > Depth of Field) drive UE's depth of field with the camera's focal length and film back. Maya's default focus distance is 5 cm, which blurs everything farther away; Maya warns once per camera when depth of field is on with that distance. *Live Unreal > Focus Camera on Selection* sets the focus distance of the focused panel's camera to the depth of the selection's center along the camera's view axis, so the selection is sharp; if the camera's Depth of Field is off, the Script Editor says to turn it on.
+- **What the camera gives UE:** its position and rotation and its field of view; the image's aspect is the Maya panel's. Film offset, overscan, film fit and the clipping planes go with it so that UE's image lines up pixel for pixel with what Maya draws on top. Rendering stays UE's: depth of field, motion blur and exposure come from the level and its post process volumes; Maya's *Depth of Field*, *F Stop*, *Focus Distance* and *Shutter Angle* do not change the UE image. Turn an effect off for work in the Live Panel (§2).
 - **Camera:** *Pull UE Camera to This Panel's Camera* (`-pullCamera <camera>`) copies the view of UE's active level viewport onto the Maya camera: position and rotation, and the field of view as the focal length for the camera's film back.
 - **Full resend:** `liveUnrealViewport -fullSync` sends the whole scene again (normally done on connect and when a scene is opened).
 
@@ -137,7 +137,6 @@ The Live Panel's sections (§2) edit the scene's `luvSettings` node; `liveUnreal
 | `autoExposure` | on | The level's auto exposure; off uses `fixedEv100` |
 | `exposureCompensation` | 0 | EV added to the auto exposure |
 | `fixedEv100` | 1 | Exposure without auto exposure (higher is darker) |
-| `shutterFromCamera` | off | On: the camera's *Shutter Angle* sets UE's motion blur amount; off: the level's amount |
 
 ## 10. UE console variables
 
@@ -160,7 +159,7 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 
 - **"No Unreal Editor is running" / "the Live Unreal Viewport plugin is not loaded in it":** start UE 5.4 with the project, or enable the plugin in *Edit > Plugins* and restart the editor, then press *Start Live* again.
 - **"a Live Unreal Viewport plugin of another version":** the Maya and UE parts come from different packages. Run the installer again; a project with its own copy in `Plugins/` uses that copy, so remove or update it.
-- The message names both protocol numbers (for example *protocol 1, this Maya plug-in uses 2*). UE's Output Log shows the plugin's version when it loads: *Live Unreal Viewport loaded (protocol 2.9)*.
+- The message names both protocol numbers (for example *protocol 1, this Maya plug-in uses 2*). UE's Output Log shows the plugin's version when it loads: *Live Unreal Viewport loaded (protocol 2.10)*.
 - **"the UE plug-in of this editor does not save levels for Maya":** the UE plugin is older than the Maya plug-in. Save the level in UE, or run the installer again.
 - **"UE not connected"** in the viewport (badge OFFLINE): the editor was closed or ended. Start it again and press *Start Live*.
 - **"shared GPU textures are off for this connection":** the GPU path could not be used, so images come through memory (slower, as on OpenGL Core). Reconnect to try the GPU path again.

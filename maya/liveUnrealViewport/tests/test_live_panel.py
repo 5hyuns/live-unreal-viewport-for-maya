@@ -43,7 +43,7 @@ class Model(unittest.TestCase):
             "lightIntensityScale": 1.0, "renderWarmup": 16, "engineWarmup": 0,
             "motionBlur": True, "autoExposure": True, "exposureCompensation": 0.0, "fixedEv100": 1.0,
             "bloom": True, "lensFlares": True, "vignette": True, "fog": True, "ambientOcclusion": True,
-            "filmGrain": True, "shutterFromCamera": False})
+            "filmGrain": True})
         self.assertEqual(cmds.ls(type="luvSettings"), [])
         self.assertEqual(m.level(), "")
 
@@ -97,20 +97,16 @@ class Model(unittest.TestCase):
         self.assertEqual(int(f["viewFlags"]), 1 | 2 | 32)
         self.assertEqual(float(f["fixedEv100"]), 12.5)
         self.assertEqual(float(f["exposureCompensation"]), -1.5)
-        self.assertEqual(f["shutterFromCamera"], "0")  # the level's motion blur amount
-        m.set_setting("shutterFromCamera", True)
-        self.assertEqual(fields()["shutterFromCamera"], "1")
+        self.assertNotIn("shutterFromCamera", f)  # UE's motion blur amount is the level's
 
     def test_reset_view_restores_the_level_look(self):
         m = self.model
         for name in ("motionBlur", "bloom", "autoExposure"):
             m.set_setting(name, False)
-        m.set_setting("shutterFromCamera", True)
         m.set_setting("exposureCompensation", 2.0)
         m.set_setting("screenPercentage", 50)
         m.reset_view()
         self.assertTrue(all(m.setting(n) for n in ("motionBlur", "bloom", "autoExposure")))
-        self.assertFalse(m.setting("shutterFromCamera"))
         self.assertEqual(m.setting("exposureCompensation"), 0.0)
         self.assertEqual(m.setting("screenPercentage"), 50.0)  # not a view option
 

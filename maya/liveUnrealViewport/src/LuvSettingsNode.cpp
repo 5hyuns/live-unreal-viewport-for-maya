@@ -71,7 +71,8 @@ MStatus LuvSettingsNode::initialize() {
     aFog = n.create("fog", "fog", MFnNumericData::kBoolean, 1);
     aAmbientOcclusion = n.create("ambientOcclusion", "aoc", MFnNumericData::kBoolean, 1);
     aFilmGrain = n.create("filmGrain", "fgr", MFnNumericData::kBoolean, 1);
-    aShutterFromCamera = n.create("shutterFromCamera", "sfc", MFnNumericData::kBoolean, 0);
+    aShutterFromCamera = n.create("shutterFromCamera", "sfc", MFnNumericData::kBoolean, 0);  // unused, see header
+    n.setHidden(true);
     for (const MObject& a : {aLevelPath, aScreenPercentage, aRenderWarmup, aEngineWarmup, aSendLights,
                              aLightIntensityScale, aOutputMode, aMotionBlur, aAutoExposure, aExposureCompensation,
                              aFixedEv100, aBloom, aLensFlares, aVignette, aFog, aAmbientOcclusion, aFilmGrain,

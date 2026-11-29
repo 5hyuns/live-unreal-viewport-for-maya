@@ -1,5 +1,4 @@
-// LuvViewWriter - fills the View, Time, RenderSettings and CameraProps
-// records for one viewport draw.
+// LuvViewWriter - fills the View, Time and RenderSettings records for one viewport draw.
 #pragma once
 
 #include <cstdint>
@@ -19,7 +18,7 @@ struct RenderOptions {
     uint32_t flags = 0;  // protocol::RenderFlags
 };
 
-// Writes the View, Time, RenderSettings and CameraProps records. Returns
+// Writes the View, Time and RenderSettings records. Returns
 // false when the viewport has no size (nothing to send).
 bool writeViewRecords(protocol::RecordWriter& w, const MHWRender::MFrameContext& frame,
                       const RenderOptions& options = {});

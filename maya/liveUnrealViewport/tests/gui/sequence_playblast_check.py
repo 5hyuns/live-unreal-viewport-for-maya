@@ -8,8 +8,8 @@ Scored by analyze_sequence_playblast.py.
 
 Scene: Maya's example rigs (M4Y4-B07 and three rp_* characters, see
 rig_scene_check.py) keyed over the whole range, a ring of coloured boxes
-around them, and three cameras with Shutter from camera (180 deg) so UE blurs
-the motion. Four shots in the camera sequencer, sequence time = scene time:
+around them, and three cameras; UE blurs the motion with the level's motion
+blur. Four shots in the camera sequencer, sequence time = scene time:
   1-80     camA, dollying in
   81-160   camB, still close-up
   161-240  camC, panning
@@ -123,7 +123,6 @@ def camera(name, keys):
     shape = cmds.listRelatives(transform, shapes=True)[0]
     cmds.setAttr(shape + ".nearClipPlane", 1.0)
     cmds.setAttr(shape + ".farClipPlane", 100000.0)
-    cmds.setAttr(shape + ".shutterAngle", 180.0)
     for frame, eye, look in keys:
         cmds.viewPlace(shape, eye=eye, lookAt=look)
         cmds.setKeyframe(transform, attribute=["translate", "rotate"], time=frame)
@@ -162,8 +161,6 @@ def build():
     floor = cmds.polyPlane(width=2400, height=1800, subdivisionsX=12, subdivisionsY=9, name="luvSeqFloor")[0]
     cmds.sets(floor, edit=True, forceElement=lambert("luvSeqFloorGrey", (0.35, 0.35, 0.35)))
     cmds.playbackOptions(minTime=FIRST, maxTime=LAST, animationStartTime=FIRST, animationEndTime=LAST)
-    node = cmds.liveUnrealViewport(settingsNode=True)
-    cmds.setAttr(node + ".shutterFromCamera", True)
     cmds.displayPref(displayGradient=False)
     cmds.displayRGBColor("background", 0, 0, 0)
     cmds.select(clear=True)

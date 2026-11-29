@@ -240,41 +240,6 @@ def pull_camera(camera=None):
         return None  # the command has said why
 
 
-def focus_on_selection(camera=None, targets=None):
-    """Sets the camera's Focus Distance (the panel's camera by default) to
-    the depth of the targets' bounding box center (the selection by
-    default), measured along the camera's view axis, so UE's depth of field
-    keeps them sharp. Returns the distance, or None."""
-    camera = camera or _panel_camera()
-    if not camera:
-        cmds.warning("Live Unreal Viewport: no camera to focus")
-        return None
-    if cmds.nodeType(camera) != "camera":
-        shapes = cmds.listRelatives(camera, shapes=True, type="camera", fullPath=True) or []
-        if not shapes:
-            cmds.warning("Live Unreal Viewport: %s is not a camera" % camera)
-            return None
-        camera = shapes[0]
-    targets = targets if targets is not None else cmds.ls(selection=True)
-    if not targets:
-        cmds.warning("Live Unreal Viewport: select what the camera should keep sharp")
-        return None
-    box = cmds.exactWorldBoundingBox(targets)
-    center = [(box[i] + box[i + 3]) * 0.5 for i in range(3)]
-    m = cmds.xform(cmds.listRelatives(camera, parent=True, fullPath=True)[0], query=True, worldSpace=True,
-                   matrix=True)
-    axis = [-m[8], -m[9], -m[10]]  # a camera looks down its local -Z
-    length = sum(a * a for a in axis) ** 0.5 or 1.0
-    depth = sum((center[i] - m[12 + i]) * axis[i] for i in range(3)) / length
-    if depth <= 0.0:
-        cmds.warning("Live Unreal Viewport: the selection is behind the camera")
-        return None
-    cmds.setAttr(camera + ".focusDistance", depth)
-    if not cmds.getAttr(camera + ".depthOfField"):
-        print("Live Unreal Viewport: focus distance set; turn on the camera's Depth of Field to see it in UE")
-    return depth
-
-
 def live_panel():
     import luv_panel
     return luv_panel.show()
@@ -336,7 +301,6 @@ ITEMS = [
     ("Pick Engine Actor Asset in UE...", pick_engine_actor_asset),
     ("Import Selected UE Actors", import_ue_actors),
     ("Pull UE Camera to This Panel's Camera", pull_camera),
-    ("Focus Camera on Selection", focus_on_selection),
     ("Bake Selection to Static Mesh", bake_selection),
     None,
     ("Collision On for Selection", lambda: set_mesh_flag("luvCollision", True)),
@@ -356,7 +320,6 @@ ANNOTATIONS = {
     "Pick Engine Actor Asset in UE...": "Choose the UE asset of the selected Engine Actors in UE's asset picker",
     "Import Selected UE Actors": "Bring the actors selected in UE's level into Maya, to move them from Maya",
     "Pull UE Camera to This Panel's Camera": "Copy the view of UE's level viewport onto the camera of the focused Maya panel",
-    "Focus Camera on Selection": "Set the focus distance of the focused panel's camera to the selection",
     "Bake Selection to Static Mesh": "Save the selected meshes' current shape as static mesh assets in UE",
     "Collision On for Selection": "UE builds collision for the selected meshes (traces hit them in the editor)",
     "Collision Off for Selection": "UE builds no collision for the selected meshes",

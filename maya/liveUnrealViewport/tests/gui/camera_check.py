@@ -5,9 +5,9 @@ Started by tools/run-e2e-check.ps1 -Script camera_check.py -Level /Game/LuvTests
    has "viewport camera sent: position X Y Z, horizontal FOV F"; result.json
    has the camera's position and the FOV of its lens afterwards
    (analyze_camera.py compares them: 0.1 cm, 0.01 degrees).
-2. Depth of field from Maya's camera: the UE image with the view camera's
-   depth of field off (sharp/) and on with a near focus and a wide aperture
-   (dof/); the analyzer compares their sharpness.
+2. Depth of field stays UE's: the UE image with the view camera's depth of
+   field off (sharp/) and on with a near focus and a wide aperture (dof/)
+   must be equally sharp, since UE takes depth of field from its level.
 
 Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT (output folder), LUV_GUI_SCRIPT.
 """

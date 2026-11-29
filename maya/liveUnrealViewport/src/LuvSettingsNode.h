@@ -8,8 +8,9 @@
 // Normal, Depth), and the view options UE renders with: motionBlur,
 // autoExposure, exposureCompensation (EV, with auto exposure), fixedEv100
 // (without), bloom, lensFlares, vignette, fog, ambientOcclusion, filmGrain
-// (all on by default: the level's own look), and shutterFromCamera (off by
-// default: on, the camera's shutter angle sets UE's motion blur amount).
+// (all on by default: the level's own look). shutterFromCamera is hidden and
+// read by nothing: it stays so scenes saved when it set UE's motion blur
+// amount still open without errors.
 #pragma once
 
 #include <maya/MObject.h>

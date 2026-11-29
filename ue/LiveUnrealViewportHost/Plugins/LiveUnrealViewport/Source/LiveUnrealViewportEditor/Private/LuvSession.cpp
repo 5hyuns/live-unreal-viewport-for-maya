@@ -713,15 +713,6 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 				}
 			}
 		}
-		if (const CameraPropsRecord* Lens = Record.as<CameraPropsRecord>())
-		{
-			View.bDepthOfField = (Lens->flags & kCameraDepthOfField) != 0 && Lens->fStop > 0.0 &&
-				Lens->focusDistance > 0.0 && Lens->filmBackWidth > 0.0;
-			View.FStop = float(Lens->fStop);
-			View.FocusDistance = float(Lens->focusDistance);
-			View.SensorWidthMm = float(Lens->filmBackWidth);
-			View.ShutterAngle = FMath::IsFinite(Lens->shutterAngle) ? Lens->shutterAngle : 0.0f;
-		}
 		if (const ViewRecord* V = Record.as<ViewRecord>())
 		{
 			View.Width = V->width;

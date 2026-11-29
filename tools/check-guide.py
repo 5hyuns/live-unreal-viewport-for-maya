@@ -43,7 +43,9 @@ def console_variables():
 
 def node_attributes(file_name):
     text = read(MAYA_SRC / file_name)
-    return re.findall(r'(?:\.create|createParamsAttribute)\("(\w+)", "\w+"', text)
+    # A hidden attribute (create line followed by n.setHidden(true)) is not a user control.
+    pattern = r'(?:\.create|createParamsAttribute)\("(\w+)", "\w+"[^\n]*\n(\s*n\.setHidden\(true\);)?'
+    return [name for name, hidden in re.findall(pattern, text) if not hidden]
 
 
 def menu_labels():

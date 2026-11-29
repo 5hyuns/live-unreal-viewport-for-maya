@@ -37,9 +37,11 @@ using u64 = std::uint64_t;
 // picker for levels, textures and Engine Actor assets. 2.7: node flags carry
 // lighting channels. 2.8: level actors (actors of UE's open level that Maya
 // moves through a stand-in node). 2.9: Maya's scene save saves the level
-// actors Maya moved in UE.
+// actors Maya moved in UE. 2.10: no camera properties: UE takes depth of
+// field and motion blur from its level; Maya's camera gives the view's
+// position, rotation and projection only.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 9;
+inline constexpr u16 kVersionMinor = 10;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -190,7 +192,8 @@ enum class RecordType : u16 {
     MeshFrame = 0x21,
     MaterialSlot = 0x30,
     Light = 0x40,
-    CameraProps = 0x41,
+    // 0x41: camera properties up to 2.9 (focal length, depth of field,
+    // shutter angle), no longer sent or read.
     EngineActor = 0x50,
     GpuCache = 0x51,  // 2.4
     LevelActor = 0x52,  // 2.8
@@ -424,25 +427,6 @@ struct LightRecord {
 };
 static_assert(sizeof(LightRecord) == 64);
 inline constexpr u32 kLightSize12 = 56;  // protocol 1.0-1.2 record, without areaSize
-
-enum CameraFlags : u32 { kCameraDepthOfField = 1u << 0 };
-
-struct CameraPropsRecord {
-    static constexpr RecordType kType = RecordType::CameraProps;
-    RecordHeader header;
-    u64 id;
-    double focalLength;     // mm
-    double filmBackWidth;   // mm
-    double filmBackHeight;  // mm
-    double fStop;
-    double focusDistance;  // cm
-    u32 flags;             // CameraFlags
-    // 2.5: degrees; UE's motion blur amount is shutterAngle / 360. 0 (and
-    // every earlier Maya) leaves the level's motion blur amount.
-    float shutterAngle;
-};
-static_assert(sizeof(CameraPropsRecord) == 64);
-static_assert(offsetof(CameraPropsRecord, shutterAngle) == 60);  // where 2.4 had padding
 
 struct EngineActorRecord {
     static constexpr RecordType kType = RecordType::EngineActor;

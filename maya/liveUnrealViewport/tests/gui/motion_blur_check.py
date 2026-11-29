@@ -11,9 +11,8 @@ edges when still) cross the view from left to right over frames 1-MOVE_END
 The camera is still. A playblast of FIRST-LAST with the override on saves
 each UE frame it showed (ue/ue_<frame>.png) through a time-change callback.
 tests/gui/analyze_motion_blur.py scores how wide the moving edges smear.
-Environment: LUV_PLUGIN_PATH, LUV_EDITOR_PID, LUV_GUI_OUT, LUV_GUI_SCRIPT;
-LUV_MB_SHUTTER=<degrees> turns Shutter from camera on with that shutter angle
-on the camera (the blur width follows it: 360 is twice 180).
+UE blurs with the level's motion blur amount.
+Environment: LUV_PLUGIN_PATH, LUV_EDITOR_PID, LUV_GUI_OUT, LUV_GUI_SCRIPT.
 """
 import json
 import os
@@ -67,11 +66,6 @@ def build():
     cmds.viewPlace(camera, eye=(0, 0, 900), lookAt=(0, 0, 0))
     cmds.setAttr(camera + ".nearClipPlane", 1.0)
     cmds.setAttr(camera + ".farClipPlane", 100000.0)
-    shutter = os.environ.get("LUV_MB_SHUTTER")
-    if shutter:
-        cmds.setAttr(camera + ".shutterAngle", float(shutter))
-        node = cmds.liveUnrealViewport(settingsNode=True)
-        cmds.setAttr(node + ".shutterFromCamera", True)
     cmds.select(clear=True)
     return camera
 
@@ -101,7 +95,6 @@ def run():
     try:
         cmds.loadPlugin(os.environ["LUV_PLUGIN_PATH"], quiet=True)
         result["plugin"] = cmds.pluginInfo("liveUnrealViewport", query=True, path=True)
-        result["shutter"] = os.environ.get("LUV_MB_SHUTTER", "")
         if os.path.normcase(os.path.abspath(result["plugin"])) != os.path.normcase(os.path.abspath(os.environ["LUV_PLUGIN_PATH"])):
             raise RuntimeError("another liveUnrealViewport plug-in is loaded: " + result["plugin"])
         camera = build()

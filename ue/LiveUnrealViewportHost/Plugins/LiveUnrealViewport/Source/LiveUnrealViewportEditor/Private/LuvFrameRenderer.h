@@ -43,8 +43,6 @@ struct FLuvViewRequest
 	// temporal effects (TSR, Lumen, exposure) settle.
 	uint32 WarmupPasses = 0;
 	bool bCameraCut = false;  // the first pass drops temporal history
-	// Maya's lens (CameraProps). Depth of field follows Maya's camera when
-	// it is on there; otherwise the level's post process settings stay.
 	// Maya's scene settings (RenderSettings): render resolution in percent
 	// of the view, and the image kind (protocol OutputMode: lit, unlit,
 	// world normals, scene depth).
@@ -55,13 +53,6 @@ struct FLuvViewRequest
 	uint32 ViewFlags = 0;
 	float ExposureCompensation = 0.0f;  // EV added to the auto exposure bias
 	float FixedEV100 = 1.0f;            // with kViewFixedExposure
-	bool bDepthOfField = false;
-	float FStop = 5.6f;
-	float FocusDistance = 500.0f;  // cm
-	float SensorWidthMm = 36.0f;
-	// Camera shutter in degrees: motion blur amount = ShutterAngle / 360.
-	// 0 keeps the level's amount.
-	float ShutterAngle = 0.0f;
 	// Game-thread time spent applying the requests this frame shows (ms).
 	double ApplyMs = 0.0;
 };

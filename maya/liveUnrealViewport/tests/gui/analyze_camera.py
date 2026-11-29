@@ -1,8 +1,9 @@
 """Scores a camera_check.py run: python analyze_camera.py <run folder>.
 
 Pulled camera: position within 0.1 cm and horizontal FOV within 0.01 degrees
-of what UE logged. Depth of field: the image with Maya's depth of field on
-is clearly less sharp than the one without (strongest edges at most 70 %).
+of what UE logged. Depth of field: turning it on in Maya's camera leaves the
+UE image as sharp as before (strongest edges within 10 %), since UE takes
+depth of field from its level.
 Needs PIL (system python, not mayapy).
 """
 import glob
@@ -57,8 +58,8 @@ def main(folder):
         print("FAIL: missing frames")
         return 1
     s0, s1 = sharpness(sharp[-1]), sharpness(dof[-1])
-    ok_dof = s1 <= 0.7 * s0
-    print("dof: sharpness off %.3f, on %.3f (ratio %.2f) -> %s" % (s0, s1, s1 / s0, "PASS" if ok_dof else "FAIL"))
+    ok_dof = abs(s1 - s0) <= 0.1 * s0
+    print("Maya depth of field ignored: sharpness off %.3f, on %.3f (ratio %.2f) -> %s" % (s0, s1, s1 / s0, "PASS" if ok_dof else "FAIL"))
     print("RESULT", "PASS" if ok_pull and ok_dof else "FAIL")
     return 0 if ok_pull and ok_dof else 1
 
