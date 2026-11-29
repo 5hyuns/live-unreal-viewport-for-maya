@@ -7,6 +7,7 @@
 #include "LuvCommand.h"
 #include "LuvConnection.h"
 #include "LuvEngineActorNode.h"
+#include "LuvIdle.h"
 #include "LuvLevelActorNode.h"
 #include "LuvLevelSave.h"
 #include "LuvProtocol.h"
@@ -22,6 +23,7 @@ luv::LuvRenderOverride* gOverride = nullptr;
 
 MStatus initializePlugin(MObject obj) {
     MFnPlugin plugin(obj, kVendor, kVersion, "Any");
+    luv::idle::unloaded() = false;
     MStatus status = plugin.registerCommand(luv::LuvCommand::kName, luv::LuvCommand::creator, luv::LuvCommand::newSyntax);
     if (!status) {
         status.perror("registerCommand liveUnrealViewport");
@@ -91,5 +93,13 @@ MStatus uninitializePlugin(MObject obj) {
     if (!status) status.perror("deregisterNode luvEngineActor");
     status = plugin.deregisterCommand(luv::LuvCommand::kName);
     if (!status) status.perror("deregisterCommand liveUnrealViewport");
+    // A task still waiting in Maya's idle queue would run after the unload:
+    // the plug-in's code stays in memory for it, and the task does nothing.
+    luv::idle::unloaded() = true;
+    if (luv::idle::pendingCount() > 0) {
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&luv::idle::runTask), &self);
+    }
     return status;
 }

@@ -8,6 +8,7 @@
 #include <maya/MGlobal.h>
 #include <maya/MEventMessage.h>
 
+#include "LuvIdle.h"
 #include "LuvRenderOverride.h"
 
 namespace luv {
@@ -243,16 +244,17 @@ void LuvConnection::redrawAfter(std::chrono::milliseconds delay) {
 // while Maya is busy redraw once when it gets back to its event loop.
 void LuvConnection::queueRefresh() {
     if (refreshQueued_.exchange(true)) return;
-    MGlobal::executeTaskOnIdle(redrawOnIdle, nullptr, MGlobal::kHighIdlePriority);
+    idle::queue(redrawOnIdle);
 }
 
 // Redraws the live panel that asked UE last. `refresh -cv` would draw the
 // active view only, and only when Maya sees a change in it: a UE frame that
 // arrives after the camera stopped (the settled image) would wait for the
 // next user action. A playblast draws its own frames.
-void LuvConnection::redrawOnIdle(void*) {
+void LuvConnection::redrawOnIdle() {
     LuvConnection& self = get();
     self.refreshQueued_ = false;
+    if (idle::unloaded()) return;  // queued before the plug-in was unloaded
     if (MConditionMessage::getConditionState("playblasting") || self.redrawPanel_.length() == 0) return;
     M3dView view;
     if (M3dView::getM3dViewFromModelPanel(self.redrawPanel_, view) != MS::kSuccess) return;

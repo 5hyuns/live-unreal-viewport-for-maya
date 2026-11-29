@@ -71,7 +71,7 @@ private:
     void watchQuit();
     void unwatchQuit();
     static void onQuitApplication(void*);
-    static void redrawOnIdle(void*);
+    static void redrawOnIdle();
 
     std::unique_ptr<ipc::ClientSession> client_;
     std::thread watcher_;

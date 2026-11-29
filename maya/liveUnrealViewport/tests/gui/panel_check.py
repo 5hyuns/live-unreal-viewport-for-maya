@@ -18,6 +18,9 @@ import traceback
 import maya.cmds as cmds
 
 sys.path.insert(0, os.path.dirname(os.environ["LUV_GUI_SCRIPT"]))
+# The plug-in's Python UI, also when the plug-in loads from the build tree.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
+    os.environ["LUV_GUI_SCRIPT"])))), "python"))
 from luv_time_scene import make_panel, refresh  # noqa: E402
 
 OUT = os.environ["LUV_GUI_OUT"]

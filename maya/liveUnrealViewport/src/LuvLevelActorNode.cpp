@@ -1,4 +1,5 @@
 #include "LuvLevelActorNode.h"
+#include "LuvIdle.h"
 
 #include <maya/MBoundingBox.h>
 #include <maya/MColor.h>
@@ -356,6 +357,7 @@ void applyList() {
     removed.swap(gList.removed);
     const bool done = gList.done;
     gList.done = false;
+    if (idle::unloaded()) return;  // queued before the plug-in was unloaded
 
     std::map<std::string, MDagPath> shapes = shapesByGuid();
     std::map<std::string, MObject> folders;
@@ -436,8 +438,6 @@ void applyList() {
     }
 }
 
-void applyOnIdle(void*) { applyList(); }
-
 // Events are read while Maya draws, when the scene must not change.
 void scheduleApply() {
     if (MGlobal::mayaState() != MGlobal::kInteractive) {
@@ -446,7 +446,7 @@ void scheduleApply() {
     }
     if (gList.scheduled) return;
     gList.scheduled = true;
-    MGlobal::executeTaskOnIdle(applyOnIdle, nullptr, MGlobal::kHighIdlePriority);
+    idle::queue(applyList);
 }
 
 }  // namespace
