@@ -6,9 +6,10 @@ Scene: a ground plane, three boxes, the deforming character of
 luv_character.py and a Maya-only curve around it; the character is selected
 with the move tool, so Maya's manipulator and selection wireframe are drawn
 over UE's image. Writes still.png (one frame, with the manipulator and the
-status line at the top of the view) and blast/frame.<n>.png (a playblast of
-the animation: UE's exact frame for every Maya frame, without the status
-line), the frames of a short GIF.
+status line at the top of the view; docs/images/live-view.png is this image
+without its top 36 rows, so the status line stays out) and blast/frame.<n>.png
+(a playblast of the animation: UE's exact frame for every Maya frame, without
+the status line), the frames of a short GIF.
 
 Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT (output folder), LUV_GUI_SCRIPT, LUV_EDITOR_PID.
 """
