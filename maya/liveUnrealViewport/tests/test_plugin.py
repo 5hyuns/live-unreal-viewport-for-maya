@@ -137,6 +137,36 @@ class Connection(unittest.TestCase):
         cmds.loadPlugin(PLUGIN, quiet=True)
         self.assertEqual(cmds.liveUnrealViewport(status=True), "disconnected")
 
+    def test_deformers_run_on_the_cpu_while_connected(self):
+        if "deformer" not in (cmds.evaluator(query=True, name=True) or []):
+            self.skipTest("deformer evaluator not registered")
+        before = cmds.evaluator(name="deformer", query=True, enable=True)
+        try:
+            cmds.evaluator(name="deformer", enable=True)
+            self.start_fake_ue()
+            self.assertTrue(self.connect_with_retry())
+            self.assertFalse(cmds.evaluator(name="deformer", query=True, enable=True))
+            cmds.liveUnrealViewport(disconnect=True)
+            self.assertTrue(cmds.evaluator(name="deformer", query=True, enable=True))
+            # Turned on by the user while connected: it stays on.
+            self.assertTrue(self.connect_with_retry())
+            cmds.evaluator(name="deformer", enable=True)
+            cmds.liveUnrealViewport(disconnect=True)
+            self.assertTrue(cmds.evaluator(name="deformer", query=True, enable=True))
+            # Off before connecting: it stays off.
+            cmds.evaluator(name="deformer", enable=False)
+            self.assertTrue(self.connect_with_retry())
+            cmds.liveUnrealViewport(disconnect=True)
+            self.assertFalse(cmds.evaluator(name="deformer", query=True, enable=True))
+            # Unloading the plug-in while connected turns it back on too.
+            cmds.evaluator(name="deformer", enable=True)
+            self.assertTrue(self.connect_with_retry())
+            cmds.unloadPlugin("liveUnrealViewport")
+            cmds.loadPlugin(PLUGIN, quiet=True)
+            self.assertTrue(cmds.evaluator(name="deformer", query=True, enable=True))
+        finally:
+            cmds.evaluator(name="deformer", enable=bool(before))
+
     def test_cache_fills_in_the_foreground_while_connected(self):
         before = cmds.cacheEvaluator(query=True, cacheFillMode=True)
         before_pref = cmds.optionVar(query="cachedPlaybackFillType")

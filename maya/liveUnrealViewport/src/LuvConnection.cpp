@@ -76,6 +76,7 @@ LuvConnection& LuvConnection::get() {
 // At process exit Maya's commands are gone: nothing is put back from here.
 LuvConnection::~LuvConnection() {
     userFillMode_.clear();
+    gpuDeformersHeld_ = false;
     exitCallback_ = 0;
     disconnect();
 }
@@ -117,6 +118,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
     redrawAtMs_ = 0;
     watcher_ = std::thread([this] { watch(); });
     holdForegroundFill();
+    holdCpuDeformers();
     return {};
 }
 
@@ -131,6 +133,7 @@ void LuvConnection::disconnect() {
     client_.reset();
     serverAlive_ = false;
     releaseForegroundFill();
+    releaseCpuDeformers();
 }
 
 void LuvConnection::holdForegroundFill() {
@@ -141,15 +144,12 @@ void LuvConnection::holdForegroundFill() {
         return;
     if (!MGlobal::executeCommand("cacheEvaluator -cacheFillMode syncOnly")) return;
     userFillMode_ = mode;
-    MStatus status;
-    exitCallback_ = MEventMessage::addEventCallback("quitApplication", onQuitApplication, nullptr, &status);
-    if (!status) exitCallback_ = 0;
+    watchQuit();
 }
 
 // The user's mode comes back unless the user chose another one meanwhile.
 void LuvConnection::releaseForegroundFill() {
-    if (exitCallback_) MMessage::removeCallback(exitCallback_);
-    exitCallback_ = 0;
+    if (!gpuDeformersHeld_) unwatchQuit();
     if (userFillMode_.length() == 0) return;
     MString mode;
     // Maya copies the mode into its preference when it quits, before
@@ -161,11 +161,51 @@ void LuvConnection::releaseForegroundFill() {
     userFillMode_.clear();
 }
 
+// Asked through Python: the MEL query of an evaluator returns 0 or 1 at random.
+// An evaluator that is not registered is not asked (that prints a warning).
+static int deformerEvaluatorState() {
+    int state = -1;  // -1: not registered, else 0 / 1
+    MGlobal::executePythonCommand(
+        "(lambda c: int(c.evaluator(name='deformer', query=True, enable=True)) "
+        "if 'deformer' in (c.evaluator(query=True, name=True) or []) else -1)(__import__('maya.cmds').cmds)",
+        state);
+    return state;
+}
+
+void LuvConnection::holdCpuDeformers() {
+    if (gpuDeformersHeld_ || deformerEvaluatorState() != 1) return;
+    MGlobal::executePythonCommand("__import__('maya.cmds').cmds.evaluator(name='deformer', enable=False)");
+    if (deformerEvaluatorState() != 0) return;
+    gpuDeformersHeld_ = true;
+    watchQuit();
+}
+
+void LuvConnection::releaseCpuDeformers() {
+    if (userFillMode_.length() == 0) unwatchQuit();
+    if (!gpuDeformersHeld_) return;
+    gpuDeformersHeld_ = false;
+    if (deformerEvaluatorState() == 0)
+        MGlobal::executePythonCommand("__import__('maya.cmds').cmds.evaluator(name='deformer', enable=True)");
+}
+
+void LuvConnection::watchQuit() {
+    if (exitCallback_) return;
+    MStatus status;
+    exitCallback_ = MEventMessage::addEventCallback("quitApplication", onQuitApplication, nullptr, &status);
+    if (!status) exitCallback_ = 0;
+}
+
+void LuvConnection::unwatchQuit() {
+    if (exitCallback_) MMessage::removeCallback(exitCallback_);
+    exitCallback_ = 0;
+}
+
 // When Maya quits, before it saves its preferences, which keep the fill mode.
 void LuvConnection::onQuitApplication(void*) {
     LuvConnection& self = get();
     self.exitCallback_ = 0;  // Maya is going: the callback is not removed from inside itself
     self.releaseForegroundFill();
+    self.releaseCpuDeformers();
 }
 
 bool LuvConnection::isConnected() const {

@@ -8,6 +8,11 @@
 // (fill mode syncOnly): a redraw for a UE frame while Maya fills the cache in
 // the background corrupts Maya's memory. The user's fill mode comes back on
 // disconnect and when Maya quits.
+//
+// GPU deformation (the deformer evaluator) is off while connected: Maya does
+// not draw the streamed meshes itself, and reading each deformed mesh back
+// from the GPU for UE costs more than deforming it on the CPU. It comes back
+// on disconnect and when Maya quits, unless the user turned it on meanwhile.
 #pragma once
 
 #include <atomic>
@@ -64,6 +69,10 @@ private:
     void queueRefresh();
     void holdForegroundFill();
     void releaseForegroundFill();
+    void holdCpuDeformers();
+    void releaseCpuDeformers();
+    void watchQuit();
+    void unwatchQuit();
     static void onQuitApplication(void*);
     static void redrawOnIdle(void*);
 
@@ -76,6 +85,7 @@ private:
     std::atomic<bool> refreshQueued_{false};  // a redraw task waits in Maya's idle queue
     MString redrawPanel_;
     MString userFillMode_;  // the fill mode to put back; empty: none held
+    bool gpuDeformersHeld_ = false;  // the deformer evaluator was turned off on connect
     MCallbackId exitCallback_ = 0;
     uint64_t connectionId_ = 0;
 };
