@@ -11,6 +11,7 @@
 # Results go to build/e2e-check/<device>/ for e2e_check.py, otherwise to
 # build/e2e-check/<script name>-<device>/. Analyze the alignment check with
 #   python maya/liveUnrealViewport/tests/gui/analyze_e2e.py build/e2e-check/<device>
+# (run it with -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"', see e2e_check.py)
 # and the deformed-character check (-Script deform_check.py -Level /Game/LuvTests/L_MeshTest) with
 #   python maya/liveUnrealViewport/tests/gui/analyze_deform.py build/e2e-check/deform_check-<device>
 param(

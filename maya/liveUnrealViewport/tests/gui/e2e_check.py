@@ -13,6 +13,9 @@ material, then for each camera and viewport size saves three images:
   ue     Maya objects hidden: the UE image alone
 
 tests/gui/analyze_e2e.py turns these into numbers.
+Start UE with -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"': temporal
+anti-aliasing shifts each UE frame, depth included, by up to half a pixel,
+and on the slanted faces of the cube half a pixel is more than the 1 % margin.
 
 Environment: LUV_PLUGIN_PATH, LUV_GUI_OUT (output folder), LUV_EDITOR_PID (optional:
 the editor to connect to).
