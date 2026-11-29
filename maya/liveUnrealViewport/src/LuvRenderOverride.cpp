@@ -945,11 +945,18 @@ void LuvRenderOverride::sendPlayblastFrame(ipc::ClientSession& session, const MF
     else if (!session.tryAcquireSend(0)) return;
     uint64_t seq = 0;
     if (outcome == Outcome::Ok) {
+        // A shot change in the camera sequencer switches the camera mid
+        // playblast: UE must not carry the other camera's history over.
+        MStatus status;
+        const MDagPath cameraPath = frame.getCurrentCameraPath(&status);
+        const MString camera = status ? cameraPath.fullPathName() : MString();
+        if (camera != playblastCamera_) cameraCutPending_ = true;
         RenderOptions options = playblastOptions_;
         if (cameraCutPending_) options.flags |= protocol::kRenderCameraCut;
         seq = sendRequest(session, frame, protocol::kRequestDeterministic | protocol::kRequestPlayblast, options);
         if (seq == 0) return;
         cameraCutPending_ = false;
+        playblastCamera_ = camera;
         if (!wait) return;
         ipc::SlotView slot;
         outcome = session.waitForFrame(seq, slot, kStallLimit);
@@ -1000,6 +1007,7 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
             playblastOptions_.warmupCount = settings.renderWarmup;
             playblastOptions_.engineWarmupCount = settings.engineWarmup;
             cameraCutPending_ = true;
+            playblastCamera_ = MString();
         }
     }
     if (playblast) {
@@ -1065,7 +1073,9 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
                                  : MString("Live Unreal Viewport: waiting for the first UE frame");
     const MString timing = timingLine();
     if (timing.length() > 0) hudText += MString("   ") + timing;
-    hud_->setStatus(hudText);
+    // The status line is for working in the panel: playblast images stay
+    // clean (a warning about a stalled UE still shows).
+    hud_->setStatus(inPlayblast_ ? MString() : hudText);
 }
 
 namespace {

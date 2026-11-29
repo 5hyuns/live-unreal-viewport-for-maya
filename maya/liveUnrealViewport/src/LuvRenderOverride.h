@@ -116,6 +116,7 @@ private:
     bool playblastStarted_ = false;
     MCallbackId playblastCallback_ = 0;
     bool cameraCutPending_ = false;  // the first playblast frame sent carries a camera cut
+    MString playblastCamera_;        // camera of the last playblast frame sent; another one is a cut
     bool ueUnresponsive_ = false;    // a wait timed out; frames no longer wait
     uint64_t unansweredSeq_ = 0;     // the request that timed out; its frame ends ueUnresponsive_
     RenderOptions playblastOptions_;

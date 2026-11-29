@@ -21,6 +21,7 @@
 #include "RenderingThread.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
+#include "ShaderCompiler.h"
 #include "TextureResource.h"
 
 namespace
@@ -375,6 +376,16 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 		Slot.GpuPair = RingRef->Gpu->AcquirePair(Size, [&RingRef](int32 Pair) { return RingRef->PairInFlight(Pair); });
 	});
 
+	// Components this request changed get their render state now, not at the
+	// end of the engine frame: a mesh that starts deforming gets a new scene
+	// proxy, which this frame must already draw. A deterministic frame also
+	// waits for shaders still compiling, so it never shows a stand-in.
+	World->SendAllEndOfFrameUpdates();
+	if (Request.bDeterministic && GShaderCompilingManager && GShaderCompilingManager->IsCompiling())
+	{
+		GShaderCompilingManager->FinishAllCompilation();
+	}
+
 	// A camera cut starts from a new view state: its frame index drives the
 	// jitter and noise sequences, so the same playblast gives the same pixels
 	// whatever was rendered before it.
@@ -423,18 +434,48 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	{
 		RenderPass(World, TargetResource, Request, Pass == ResetPass, WarmupAdapt);
 	}
-	ENQUEUE_RENDER_COMMAND(LuvReadbackPass)([RingRef, Extension, SlotIndex, Size](FRHICommandListImmediate&) {
-		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
-		if (Slot.GpuPair != INDEX_NONE)
-		{
-			Extension->SetTextureTarget_RenderThread(RingRef->Gpu->Depth(Slot.GpuPair), Size);
-		}
-		else
-		{
-			Extension->SetTarget_RenderThread(Slot.Depth.Get(), Size);
-		}
-	});
+	auto SetReadbackTarget = [&RingRef, &Extension, &SlotIndex, Size]()
+	{
+		ENQUEUE_RENDER_COMMAND(LuvReadbackPass)([RingRef, Extension, SlotIndex, Size](FRHICommandListImmediate&) {
+			FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
+			if (Slot.GpuPair != INDEX_NONE)
+			{
+				Extension->SetTextureTarget_RenderThread(RingRef->Gpu->Depth(Slot.GpuPair), Size);
+			}
+			else
+			{
+				Extension->SetTarget_RenderThread(Slot.Depth.Get(), Size);
+			}
+		});
+	};
+	SetReadbackTarget();
 	RenderPass(World, TargetResource, Request, Request.bCameraCut && Passes == 1, FrameAdapt);
+
+	// The editor compiles a shader a material lacks when something first draws
+	// with it (a mesh that has just started deforming uses another vertex
+	// factory), and draws a stand-in material until then. A playblast frame
+	// waits for those shaders and is rendered again from a new view state,
+	// as after a camera cut, so neither the stand-in nor its history shows.
+	for (int32 Retry = 0; Request.bDeterministic && GShaderCompilingManager && Retry < 4; ++Retry)
+	{
+		FlushRenderingCommands();
+		if (!GShaderCompilingManager->IsCompiling())
+		{
+			break;
+		}
+		GShaderCompilingManager->FinishAllCompilation();
+		World->SendAllEndOfFrameUpdates();
+		ViewState.Destroy();
+		ViewState.Allocate(GMaxRHIFeatureLevel);
+		const uint32 CutWarmup = uint32(FMath::Clamp(CVarCameraCutWarmup.GetValueOnGameThread(), 0, 256));
+		for (uint32 Pass = 0; Pass < CutWarmup; ++Pass)
+		{
+			RenderPass(World, TargetResource, Request, Pass == 0, WarmupAdapt);
+		}
+		SetReadbackTarget();
+		RenderPass(World, TargetResource, Request, CutWarmup == 0, FrameAdapt);
+		UE_LOG(LogLiveUnrealViewport, Log, TEXT("Playblast frame rendered again after shaders compiled (%u warm-up passes)."), CutWarmup);
+	}
 
 	// 3. Queue the color readback and mark the slot pending.
 	const uint64 Seq = Request.Seq;

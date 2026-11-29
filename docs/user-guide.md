@@ -71,6 +71,9 @@ While connected, the UE editor keeps running at full speed in the background (it
 Playblast as usual from a panel that shows UE. Every playblast frame is sent to UE as a fixed time step and Maya waits for UE's image of exactly that frame, so the movie matches the scene frame for frame.
 
 - **Warm-up:** temporal effects (anti-aliasing, Lumen) need several passes to settle. UE renders each playblast frame `renderWarmup` extra times (default 16) and holds the first frame for `engineWarmup` engine ticks (default 0). Both are on the scene settings node (§9), or set with `liveUnrealViewport -renderWarmup N` / `-engineWarmup M`.
+- **Camera sequencer:** a playblast of the sequence (*Use Sequencer*, or `playblast -sequenceTime`) gets a camera cut at each shot that looks through another camera: that frame starts without the last shot's temporal history and with the camera-cut warm-up.
+- **Shaders:** a playblast frame that UE draws with a shader it has not compiled yet (the first frame a character deforms, a new material) waits for the shader and is rendered again, so the movie never shows UE's stand-in material. Such a frame takes longer the first time.
+- **Status line:** the viewport's status line is not drawn into playblast images; the warning about a stalled UE is.
 - **If UE stops answering** (2 s without progress), the playblast goes on with the last UE image and a warning; it picks up again when UE answers.
 - **Sequencer:** with `luv.SequencerSync 1` in UE, an open level sequence follows Maya's time (`luv.SequencerSyncOffset` adds seconds).
 
