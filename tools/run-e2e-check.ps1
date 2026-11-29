@@ -28,6 +28,8 @@ param(
   [switch]$Windowed
 )
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
+$prefsBefore = $null; $prefsOk = $true
 $name = [IO.Path]::GetFileNameWithoutExtension($Script)
 $out = if ($name -eq 'e2e_check') { Join-Path $repo "build\e2e-check\$Device" } else { Join-Path $repo "build\e2e-check\$name-$Device" }
 if ($Tag) { $out = "$out-$Tag" }
@@ -63,12 +65,15 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
+  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
   $mel = Join-Path $repo 'maya\liveUnrealViewport\tests\gui\run_gui_script.mel'
   $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $out 'maya.log')`"") -PassThru
   if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; Write-Output 'Maya did not finish within 10 minutes' }
 }
 finally {
   Stop-Process -Id $ue.Id -Force -ErrorAction SilentlyContinue
+  if ($null -ne $prefsBefore) { $prefsOk = Exit-MayaSandbox $prefsBefore }
 }
 $resultFile = Join-Path $out 'result.json'
 if (Test-Path $resultFile) { Get-Content $resultFile -TotalCount 12 } else { Write-Output 'no result.json' }
+if (-not $prefsOk) { exit 1 }

@@ -6,6 +6,8 @@
 # different options keep their results apart.
 # Opens a Maya window for a short time. Results go to build/gui-check/<device>[-raw]/ for the
 # compositing check and to build/gui-check/<script name>-<device>/ for other scripts.
+# Maya runs with its own preferences folder (tools/maya-sandbox.ps1); the run fails when the
+# user's Maya preferences changed.
 param(
   [string]$Device = 'VirtualDeviceDx11',
   [string]$Config = 'Release',
@@ -16,6 +18,7 @@ param(
   [string]$Tag = ''
 )
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-sandbox.ps1')
 $prefix = if ($Script -eq 'composite_check.py') { '' } else { [IO.Path]::GetFileNameWithoutExtension($Script) + '-' }
 $out = Join-Path $repo ("build\gui-check\$prefix$Device" + $(if ($NoColorManagement) { '-raw' } else { '' }) + $(if ($Tag) { "-$Tag" } else { '' }))
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -33,6 +36,7 @@ $env:MAYA_DISABLE_CIP = '1'
 $env:MAYA_DISABLE_CER = '1'
 $env:MAYA_DISABLE_ADP = '1'
 
+$prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
 $fakeUe = Start-Process -FilePath (Join-Path $repo "build\shared\tools\$Config\fake-ue.exe") `
   -ArgumentList (@('--suffix', $env:LUV_IPC_SUFFIX) + ($FakeUeArgs -split '\s+' | Where-Object { $_ })) -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput (Join-Path $out 'fake-ue.log') -RedirectStandardError (Join-Path $out 'fake-ue.err')
@@ -43,6 +47,8 @@ try {
 }
 finally {
   Stop-Process -Id $fakeUe.Id -Force -ErrorAction SilentlyContinue
+  $prefsOk = Exit-MayaSandbox $prefsBefore
 }
 $resultFile = Join-Path $out 'result.json'
 if (Test-Path $resultFile) { Get-Content $resultFile } else { Write-Output 'no result.json' }
+if (-not $prefsOk) { exit 1 }

@@ -12,6 +12,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
+$prefsBefore = $null; $prefsOk = $true
 $dist = Join-Path $repo 'dist'
 $package = Join-Path $dist 'ue\LiveUnrealViewport'
 if (-not (Test-Path (Join-Path $package 'LiveUnrealViewport.uplugin'))) { throw "no package in $dist (run tools/package.ps1)" }
@@ -55,6 +57,7 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
+  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
   $mel = Join-Path $gui 'run_gui_script.mel'
   $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') `
     -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $root 'maya.log')`"") -PassThru
@@ -62,8 +65,10 @@ try {
 }
 finally {
   Stop-Process -Id $ue.Id -Force -ErrorAction SilentlyContinue
+  if ($null -ne $prefsBefore) { $prefsOk = Exit-MayaSandbox $prefsBefore }
 }
 if (-not (Test-Path (Join-Path $out 'result.json'))) { throw "no result.json in $out (see $root\maya.log)" }
 Push-Location $gui
 try { python analyze_smoke.py $out $dist; $code = $LASTEXITCODE } finally { Pop-Location }
+if (-not $prefsOk -and $code -eq 0) { $code = 1 }
 exit $code

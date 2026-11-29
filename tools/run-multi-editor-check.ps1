@@ -13,6 +13,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
+$prefsBefore = $null; $prefsOk = $true
 $host_ = Join-Path $repo 'ue\LiveUnrealViewportHost'
 $root = Join-Path $repo "build\multi-editor-check\$Device"
 $second = Join-Path $root 'LuvSecond'
@@ -59,6 +61,7 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
+  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
   $mel = Join-Path $gui 'run_gui_script.mel'
   $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') `
     -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $root 'maya.log')`"") -PassThru
@@ -66,6 +69,7 @@ try {
 }
 finally {
   Stop-Process -Id $ueHost.Id, $ueSecond.Id -Force -ErrorAction SilentlyContinue
+  if ($null -ne $prefsBefore) { $prefsOk = Exit-MayaSandbox $prefsBefore }
 }
 
 $resultFile = Join-Path $out 'result.json'
@@ -83,6 +87,7 @@ $logChecks = [ordered]@{
 }
 foreach ($k in $logChecks.Keys) { "{0,-5} {1}" -f $(if ($logChecks[$k]) { 'PASS' } else { $fail++; 'FAIL' }), $k }
 if ($result.error) { "error: $($result.error)"; $fail++ }
+if (-not $prefsOk) { $fail++ }
 if ($fail) { "$fail FAILED"; exit 1 }
 'ALL PASS'
 exit 0

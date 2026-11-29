@@ -21,12 +21,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
+$prefsBefore = $null; $prefsOk = $true
 $root = Join-Path $repo "build\background-check\$Tag"
 $proj = Join-Path $root 'LuvBackground'
 $out = Join-Path $root 'out'
 $gui = Join-Path $repo 'maya\liveUnrealViewport\tests\gui'
 Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $proj, $out, (Join-Path $root 'mayaapp') | Out-Null
+New-Item -ItemType Directory -Force $proj, $out | Out-Null
 Set-Content (Join-Path $proj 'LuvBackground.uproject') '{ "FileVersion": 3, "EngineAssociation": "5.4" }'
 if ($BuiltPlugin) {
   $dest = Join-Path $proj 'Plugins\LiveUnrealViewport'
@@ -54,7 +56,7 @@ try {
   }
 
   foreach ($v in 'MAYA_MODULE_PATH', 'LUV_IPC_SUFFIX') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
-  $env:MAYA_APP_DIR = Join-Path $root 'mayaapp'  # no installed module auto-loads here
+  $prefsBefore = Enter-MayaSandbox -Root $root  # no installed module auto-loads here
   # Loaded by name from the plug-in path: Maya trusts that folder, while a
   # full path outside it stops on Maya's untrusted plug-in question.
   $env:MAYA_PLUG_IN_PATH = Join-Path $repo 'build\maya\liveUnrealViewport\Release'
@@ -73,7 +75,9 @@ try {
 }
 finally {
   Stop-Process -Id $ue.Id -Force -ErrorAction SilentlyContinue
+  if ($null -ne $prefsBefore) { $prefsOk = Exit-MayaSandbox $prefsBefore }
   Remove-Item Env:MAYA_APP_DIR, Env:MAYA_PLUG_IN_PATH -ErrorAction SilentlyContinue
 }
 $resultFile = Join-Path $out 'result.json'
 if (Test-Path $resultFile) { Get-Content $resultFile -Raw } else { "no result.json (see $root\maya.log)" }
+if (-not $prefsOk) { exit 1 }
