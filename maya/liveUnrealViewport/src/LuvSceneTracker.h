@@ -321,6 +321,7 @@ private:
     bool timeDependenceDirty_ = true;
     bool timeChanged_ = false;
     bool timeChangedThisDraw_ = false;
+    double collectedTime_ = 0;  // Maya's time (s) when the changes were last collected
     uint64_t nextId_ = 1;
     std::unordered_map<Key, std::unique_ptr<Node>, KeyHash> nodes_;
     // nodes_ parents first (by depth, then id), made again whenever the set

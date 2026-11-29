@@ -443,7 +443,14 @@ void LuvSceneTracker::onDirtyPlug(MObject&, MPlug& plug, void* clientData) {
     // A shape made dirty while no time change is pending is an edit, not
     // playback; it may also have moved faces between shading groups, which
     // the shape itself does not see (with history the face sets live upstream).
-    if (tag->isShape && !self.timeChanged_) self.editedShapes_.insert(tag->node.hashCode());
+    // Maya may announce the new time after the shapes it makes dirty: a time
+    // other than the one last collected is a time change too.
+    if (tag->isShape && !self.timeChanged_) {
+        if (MAnimControl::currentTime().as(MTime::kSeconds) != self.collectedTime_)
+            self.timeChanged_ = true;
+        else
+            self.editedShapes_.insert(tag->node.hashCode());
+    }
 }
 
 void LuvSceneTracker::onAttributeChanged(MNodeMessage::AttributeMessage msg, MPlug& plug, MPlug&, void* clientData) {
@@ -669,6 +676,7 @@ void LuvSceneTracker::update() {
             if (node->kind == NodeKind::Mesh) node->geometryDirty = node->shadingChanged = true;
     }
     timeChangedThisDraw_ = timeChanged_;
+    collectedTime_ = MAnimControl::currentTime().as(MTime::kSeconds);
     if (dirtyShapes_.empty() && dirtyTransforms_.empty() && !timeChanged_) return;
     for (auto& [key, node] : nodes_) {
         const bool isMesh = node->kind == NodeKind::Mesh;
