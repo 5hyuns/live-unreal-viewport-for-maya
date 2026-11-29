@@ -63,6 +63,7 @@ While connected, the UE editor keeps running at full speed in the background (it
 - **After a move:** while the camera or the scene moves, UE's motion blur and temporal anti-aliasing smear the image as in UE's own viewport. When it stops, Maya asks UE once more for the still view with `renderWarmup` extra passes (§4), so the image settles sharp within a fraction of a second. A still viewport then asks UE for nothing new; a redraw at least a second later fetches what changed on the UE side only (its sky, particles, edits in the editor).
 - **Brightness:** the UE image is encoded for the display as UE's own viewport is, and its auto exposure adapts with the time that passes while you work, so the still view matches the editor viewport from the same camera. Effects and exposure can be changed in the Live Panel (§2).
 - **Speed:** in interactive play the UE image trails Maya by about one UE frame (25–28 ms with a 50k-triangle character on DirectX 11). With very heavy meshes (500k triangles) played at 24 fps, UE follows Maya frame for frame on DirectX 11 (on OpenGL Core see §12); at higher free-running speeds UE shows fewer distinct frames than Maya draws.
+- **Cached playback:** while connected, Maya fills its playback cache only while it plays (cache fill mode `syncOnly`), not in the background: the first playback after a change fills the cache, the next ones play from it. Your own fill mode comes back when you disconnect or quit Maya.
 
 ## 4. Playblasts
 

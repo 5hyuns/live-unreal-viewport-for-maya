@@ -3,6 +3,11 @@
 // connect() and disconnect() run on Maya's main thread (the client lock is a
 // mutex, tied to the thread that took it). A watcher thread waits for new
 // frames and for UE to exit, and asks Maya to redraw on idle.
+//
+// While connected, cached playback fills its cache during playback only
+// (fill mode syncOnly): a redraw for a UE frame while Maya fills the cache in
+// the background corrupts Maya's memory. The user's fill mode comes back on
+// disconnect and when Maya quits.
 #pragma once
 
 #include <atomic>
@@ -12,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include <maya/MMessage.h>
 #include <maya/MString.h>
 
 #include "LuvIpc.h"
@@ -56,6 +62,9 @@ private:
     LuvConnection() = default;
     void watch();
     void queueRefresh();
+    void holdForegroundFill();
+    void releaseForegroundFill();
+    static void onQuitApplication(void*);
     static void redrawOnIdle(void*);
 
     std::unique_ptr<ipc::ClientSession> client_;
@@ -66,6 +75,8 @@ private:
     std::atomic<bool> serverAlive_{false};
     std::atomic<bool> refreshQueued_{false};  // a redraw task waits in Maya's idle queue
     MString redrawPanel_;
+    MString userFillMode_;  // the fill mode to put back; empty: none held
+    MCallbackId exitCallback_ = 0;
     uint64_t connectionId_ = 0;
 };
 

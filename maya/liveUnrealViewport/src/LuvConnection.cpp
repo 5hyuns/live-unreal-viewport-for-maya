@@ -6,6 +6,7 @@
 #include <maya/M3dView.h>
 #include <maya/MConditionMessage.h>
 #include <maya/MGlobal.h>
+#include <maya/MEventMessage.h>
 
 #include "LuvRenderOverride.h"
 
@@ -72,7 +73,12 @@ LuvConnection& LuvConnection::get() {
     return instance;
 }
 
-LuvConnection::~LuvConnection() { disconnect(); }
+// At process exit Maya's commands are gone: nothing is put back from here.
+LuvConnection::~LuvConnection() {
+    userFillMode_.clear();
+    exitCallback_ = 0;
+    disconnect();
+}
 
 std::vector<ipc::ServerInfo> LuvConnection::editors() { return ipc::listServers(suffixFromEnvironment()); }
 
@@ -110,6 +116,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
     wakeEvent_ = ipc::Handle(CreateEventW(nullptr, FALSE, FALSE, nullptr));
     redrawAtMs_ = 0;
     watcher_ = std::thread([this] { watch(); });
+    holdForegroundFill();
     return {};
 }
 
@@ -123,6 +130,42 @@ void LuvConnection::disconnect() {
     if (client_) client_->disconnect();
     client_.reset();
     serverAlive_ = false;
+    releaseForegroundFill();
+}
+
+void LuvConnection::holdForegroundFill() {
+    if (userFillMode_.length()) return;
+    MString mode;
+    if (!MGlobal::executeCommand("cacheEvaluator -query -cacheFillMode", mode) || mode.length() == 0 ||
+        mode == "syncOnly")
+        return;
+    if (!MGlobal::executeCommand("cacheEvaluator -cacheFillMode syncOnly")) return;
+    userFillMode_ = mode;
+    MStatus status;
+    exitCallback_ = MEventMessage::addEventCallback("quitApplication", onQuitApplication, nullptr, &status);
+    if (!status) exitCallback_ = 0;
+}
+
+// The user's mode comes back unless the user chose another one meanwhile.
+void LuvConnection::releaseForegroundFill() {
+    if (exitCallback_) MMessage::removeCallback(exitCallback_);
+    exitCallback_ = 0;
+    if (userFillMode_.length() == 0) return;
+    MString mode;
+    // Maya copies the mode into its preference when it quits, before
+    // quitApplication: the preference is put back too.
+    if (MGlobal::executeCommand("cacheEvaluator -query -cacheFillMode", mode) && mode == "syncOnly") {
+        MGlobal::executeCommand("cacheEvaluator -cacheFillMode " + userFillMode_);
+        MGlobal::executeCommand("optionVar -stringValue cachedPlaybackFillType " + userFillMode_);
+    }
+    userFillMode_.clear();
+}
+
+// When Maya quits, before it saves its preferences, which keep the fill mode.
+void LuvConnection::onQuitApplication(void*) {
+    LuvConnection& self = get();
+    self.exitCallback_ = 0;  // Maya is going: the callback is not removed from inside itself
+    self.releaseForegroundFill();
 }
 
 bool LuvConnection::isConnected() const {

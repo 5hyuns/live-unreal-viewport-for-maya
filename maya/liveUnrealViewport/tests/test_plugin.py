@@ -136,3 +136,33 @@ class Connection(unittest.TestCase):
         cmds.unloadPlugin("liveUnrealViewport")
         cmds.loadPlugin(PLUGIN, quiet=True)
         self.assertEqual(cmds.liveUnrealViewport(status=True), "disconnected")
+
+    def test_cache_fills_in_the_foreground_while_connected(self):
+        before = cmds.cacheEvaluator(query=True, cacheFillMode=True)
+        before_pref = cmds.optionVar(query="cachedPlaybackFillType")
+        try:
+            cmds.cacheEvaluator(cacheFillMode="syncAsync")
+            self.start_fake_ue()
+            self.assertTrue(self.connect_with_retry())
+            self.assertEqual(cmds.cacheEvaluator(query=True, cacheFillMode=True), "syncOnly")
+            cmds.optionVar(stringValue=("cachedPlaybackFillType", "syncOnly"))  # as Maya copies it on quit
+            cmds.liveUnrealViewport(disconnect=True)
+            self.assertEqual(cmds.cacheEvaluator(query=True, cacheFillMode=True), "syncAsync")
+            self.assertEqual(cmds.optionVar(query="cachedPlaybackFillType"), "syncAsync")
+            # A mode the user picks while connected stays.
+            self.assertTrue(self.connect_with_retry())
+            cmds.cacheEvaluator(cacheFillMode="asyncOnly")
+            cmds.liveUnrealViewport(disconnect=True)
+            self.assertEqual(cmds.cacheEvaluator(query=True, cacheFillMode=True), "asyncOnly")
+            # Unloading the plug-in while connected puts the mode back too.
+            cmds.cacheEvaluator(cacheFillMode="syncAsync")
+            self.assertTrue(self.connect_with_retry())
+            cmds.unloadPlugin("liveUnrealViewport")
+            cmds.loadPlugin(PLUGIN, quiet=True)
+            self.assertEqual(cmds.cacheEvaluator(query=True, cacheFillMode=True), "syncAsync")
+        finally:
+            cmds.cacheEvaluator(cacheFillMode=before)
+            if before_pref:
+                cmds.optionVar(stringValue=("cachedPlaybackFillType", before_pref))
+            else:
+                cmds.optionVar(remove="cachedPlaybackFillType")
