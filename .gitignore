@@ -14,6 +14,7 @@
 
 docs/*
 !docs/user-guide.md
+!docs/images/
 
 # Build output
 Binaries/
