@@ -3,7 +3,8 @@
 Started by tools/run-e2e-check.ps1 -Script layout_speed_check.py -Level /Game/LuvTests/L_MeshTest
 [-Tag n2000]. LUV_LAYOUT_N props (default 2000): each a cube with its own
 transform and shape, 50 to a group; every tenth group is keyed in
-translateY over frames 1-LAST. With LUV_LAYOUT_CHARACTER=1 the 50k-triangle
+translateY over frames 1-LAST (with LUV_LAYOUT_KEY_ALL=1 every prop is keyed
+instead, so all N move on their own). With LUV_LAYOUT_CHARACTER=1 the 50k-triangle
 deformed character (luv_character.py) stands in the middle as well.
 
 Two phases, both from Maya's own event loop (no forced refresh):
@@ -42,6 +43,7 @@ OUT = os.environ["LUV_GUI_OUT"]
 N = int(os.environ.get("LUV_LAYOUT_N", "2000"))
 CHARACTER = os.environ.get("LUV_LAYOUT_CHARACTER") == "1"
 MAYA_ONLY = os.environ.get("LUV_LAYOUT_MAYA_ONLY") == "1"
+KEY_ALL = os.environ.get("LUV_LAYOUT_KEY_ALL") == "1"
 FIRST, LAST = 1, 120
 SPACING = 60.0
 WARM_SECONDS = 15.0
@@ -125,9 +127,10 @@ def build_scene():
             cmds.xform(cube, translation=((k % side - side / 2.0) * SPACING, 15, (k // side - side / 2.0) * SPACING))
             props.append(cube)
         cmds.parent(props, grp)
-    for grp in groups[::10]:
-        cmds.setKeyframe(grp, attribute="translateY", time=FIRST, value=0)
-        cmds.setKeyframe(grp, attribute="translateY", time=LAST, value=200)
+    keyed = cmds.listRelatives(groups, children=True) if KEY_ALL else groups[::10]
+    for node in keyed:
+        cmds.setKeyframe(node, attribute="translateY", time=FIRST, value=0)
+        cmds.setKeyframe(node, attribute="translateY", time=LAST, value=200)
     RESULT["radius"] = side * SPACING * 0.75
     cam, _ = cmds.camera(name="luvLayoutCam", horizontalFieldOfView=60)
     return cam
