@@ -1077,8 +1077,12 @@ bool panelShowsOverride(const MString& panel, const MString& overrideName) {
     MString shown;
     MGlobal::executeCommand("modelEditor -query -rendererOverrideName \"" + panel + "\"", shown);
     if (shown != overrideName) return false;
-    int obscured = 0;
-    MGlobal::executeCommand("control -query -isObscured \"" + panel + "\"", obscured);
+    // A panel whose window was closed lives on without a control.
+    MString control;
+    MGlobal::executeCommand("panel -query -control \"" + panel + "\"", control);
+    if (control.length() == 0) return false;
+    int obscured = 1;
+    if (!MGlobal::executeCommand("control -query -isObscured \"" + panel + "\"", obscured)) return false;
     return !obscured;
 }
 }  // namespace
