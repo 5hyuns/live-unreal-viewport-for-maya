@@ -37,7 +37,7 @@ void warnDefaultFocus(const MDagPath& cameraPath, const MFnCamera& camera) {
     MString text;
     text.setUTF8(("Live Unreal Viewport: " + name +
                   " has depth of field on with a focus distance of 5 cm (Maya's default), so UE blurs everything "
-                  "farther away. Set the camera's Focus Distance to the distance of what should be sharp.")
+                  "farther away. Set the camera's Focus Distance to the distance of what should be sharp (Live Unreal > Focus Camera on Selection).")
                      .c_str());
     MGlobal::displayWarning(text);
 }

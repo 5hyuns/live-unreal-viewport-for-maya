@@ -315,7 +315,7 @@ class FromUe(unittest.TestCase):
 
 class Priority(unittest.TestCase):
     """What a group shows in UE, first that applies: a material chosen by
-    hand, a material matched by name, the Maya file texture, the Maya colour.
+    hand, a material matched by name, the Maya file texture, the Maya color.
     Checked in what the plug-in sends and in the Mapping tab's rows."""
 
     def setUp(self):
@@ -392,9 +392,9 @@ class Priority(unittest.TestCase):
         cmds.polyColorPerVertex(box, rgb=(0.0, 1.0, 0.0), colorDisplayOption=True)
         cmds.setAttr(shape + ".displayColors", 1)
         cmds.setAttr(shape + ".materialBlend", enum_index(shape, "materialBlend", "Multiply"))
-        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colours (multiply)")
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colors (multiply)")
         cmds.setAttr(shape + ".materialBlend", enum_index(shape, "materialBlend", "Overwrite"))
-        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colours (overwrite)")
+        self.assertEqual(self.shows(sg), sync.SHOWS_COLOR + ", vertex colors (overwrite)")
         cmds.setAttr(shape + ".displayColors", 0)
         self.assertEqual(self.shows(sg), sync.SHOWS_COLOR)
 

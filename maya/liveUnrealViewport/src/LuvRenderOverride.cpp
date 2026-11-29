@@ -354,7 +354,7 @@ private:
         shader_ = shaders->getEffectsFileShader(file, "Main");
         if (!shader_) {
             shaderFailed_ = true;
-            MGlobal::displayError("Live Unreal Viewport: could not load " + file);
+            MGlobal::displayError("Live Unreal Viewport: could not load " + file + "; install Live Unreal Viewport again");
             return;
         }
         bindParameters();
@@ -553,7 +553,7 @@ public:
             shader_ = shaders->getEffectsFileShader(file, "Main");
             if (!shader_) {
                 shaderFailed_ = true;
-                MGlobal::displayError("Live Unreal Viewport: could not load " + file);
+                MGlobal::displayError("Live Unreal Viewport: could not load " + file + "; install Live Unreal Viewport again");
                 return nullptr;
             }
         }
@@ -707,7 +707,7 @@ public:
             shader_ = shaders->getEffectsFileShader(file, "Main");
             if (!shader_) {
                 shaderFailed_ = true;
-                MGlobal::displayError("Live Unreal Viewport: could not load " + file);
+                MGlobal::displayError("Live Unreal Viewport: could not load " + file + "; install Live Unreal Viewport again");
                 return nullptr;
             }
         }

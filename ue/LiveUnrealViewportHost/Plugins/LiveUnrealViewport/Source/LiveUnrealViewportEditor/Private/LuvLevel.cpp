@@ -58,18 +58,18 @@ FLuvLevelResult Load(const FString& Path, UWorld* Current, TFunctionRef<void()> 
 	const FString PackageName = ToPackageName(Path);
 	if (PackageName.IsEmpty())
 	{
-		Result.Message = FString::Printf(TEXT("level '%s' is not a valid package path"), *Path);
+		Result.Message = FString::Printf(TEXT("level '%s' is not a valid package path; use a path such as /Game/Maps/MyLevel, or Pick in UE"), *Path);
 		return Result;
 	}
 	FString Filename;
 	if (!FPackageName::DoesPackageExist(PackageName, &Filename))
 	{
-		Result.Message = FString::Printf(TEXT("level %s was not found"), *PackageName);
+		Result.Message = FString::Printf(TEXT("level %s was not found; check the path, or use Pick in UE"), *PackageName);
 		return Result;
 	}
 	if (!Filename.EndsWith(FPackageName::GetMapPackageExtension(), ESearchCase::IgnoreCase))
 	{
-		Result.Message = FString::Printf(TEXT("%s is not a level"), *PackageName);
+		Result.Message = FString::Printf(TEXT("%s is not a level; choose a level asset (Pick in UE)"), *PackageName);
 		return Result;
 	}
 	const bool bPromptUserToSave = true;
@@ -85,7 +85,7 @@ FLuvLevelResult Load(const FString& Path, UWorld* Current, TFunctionRef<void()> 
 	const UWorld* Loaded = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
 	if (!IsOpen(Loaded, PackageName))
 	{
-		Result.Message = FString::Printf(TEXT("level %s could not be opened"), *PackageName);
+		Result.Message = FString::Printf(TEXT("level %s could not be opened; see UE's Output Log"), *PackageName);
 		return Result;
 	}
 	Result.Outcome = FLuvLevelResult::EOutcome::Loaded;

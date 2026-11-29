@@ -264,7 +264,7 @@ bool FLuvSceneReplica::EnsureRoot(UWorld* World)
 	if (Nodes.Num() > 0)
 	{
 		UE_LOG(LogLiveUnrealViewport, Warning,
-			TEXT("The replicated Maya scene was removed (level change?); it comes back with Maya's next full sync."));
+			TEXT("The Maya scene in UE was removed with the level; it comes back with Maya's next full update."));
 		Nodes.Empty();
 	}
 	FActorSpawnParameters Params;

@@ -181,7 +181,7 @@ FLuvBakeResult Bake(ULuvMeshComponent* Mesh, const FString& NodeName, bool bSave
 	FLuvBakeResult Result;
 	if (!Mesh || !Mesh->GetFrame() || Mesh->GetTopology().Indices.Num() < 3 || !Mesh->GetWorld())
 	{
-		Result.Error = FString::Printf(TEXT("bake '%s': no streamed mesh shape to bake yet"), *NodeName);
+		Result.Error = FString::Printf(TEXT("bake '%s': UE has not received this mesh yet; wait until it shows in the Live view, then bake again"), *NodeName);
 		return Result;
 	}
 
@@ -210,11 +210,11 @@ FLuvBakeResult Bake(ULuvMeshComponent* Mesh, const FString& NodeName, bool bSave
 
 	if (bSave && !SavePackageOf(StaticMesh))
 	{
-		Result.Error = FString::Printf(TEXT("bake '%s': %s was made but could not be saved"), *NodeName, *PackageName);
+		Result.Error = FString::Printf(TEXT("bake '%s': %s was made but could not be saved; check that the project's Content folder can be written, then bake again"), *NodeName, *PackageName);
 	}
 	else if (!UnsavedMaterial.IsEmpty())
 	{
-		Result.Error = FString::Printf(TEXT("bake '%s': material %s was made but could not be saved"), *NodeName, *UnsavedMaterial);
+		Result.Error = FString::Printf(TEXT("bake '%s': material %s was made but could not be saved; check that the project's Content folder can be written, then bake again"), *NodeName, *UnsavedMaterial);
 	}
 
 	FActorSpawnParameters SpawnParams;

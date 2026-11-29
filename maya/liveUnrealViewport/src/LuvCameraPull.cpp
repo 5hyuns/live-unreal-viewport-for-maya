@@ -38,7 +38,7 @@ void onUeCamera(const double m[4][4], double horizontalFovRadians) {
     MDagPath transform = shape;
     transform.pop();
     if (!(horizontalFovRadians > 0.0 && horizontalFovRadians < 3.1)) {
-        MGlobal::displayWarning("Live Unreal Viewport: UE sent a camera without a usable field of view.");
+        MGlobal::displayWarning("Live Unreal Viewport: UE sent a camera without a usable field of view; look through a perspective viewport in UE, then pull again.");
         return;
     }
     const double focal = focalLengthFor(horizontalFovRadians, camera.horizontalFilmAperture() * kInchToMm);

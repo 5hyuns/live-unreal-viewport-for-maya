@@ -144,8 +144,8 @@ void onSaved(uint64_t saveId, uint32_t saved, uint32_t failed, float elapsedMs, 
     }
     for (const std::string& line : lines(messages)) MGlobal::displayWarning("Live Unreal Viewport: UE save: " + utf8(line));
     if (failed > 0 && messages.empty()) {
-        char text[96];
-        std::snprintf(text, sizeof text, "Live Unreal Viewport: UE could not save %u package%s", failed,
+        char text[160];
+        std::snprintf(text, sizeof text, "Live Unreal Viewport: UE could not save %u package%s; see UE's Output Log and save the level in UE", failed,
                       failed == 1 ? "" : "s");
         MGlobal::displayWarning(text);
     }

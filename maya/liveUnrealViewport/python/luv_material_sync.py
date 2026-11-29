@@ -63,7 +63,7 @@ def shader_of(sg):
 # default material, the Maya shader's colour on UE's default material (gray
 # when the colour comes from anything but a plain value or a file texture).
 SHOWS_CHOSEN, SHOWS_BY_NAME, SHOWS_TEXTURE, SHOWS_COLOR = (
-    "UE material (chosen)", "UE material (by name)", "Maya texture", "Maya colour")
+    "UE material (chosen)", "UE material (by name)", "Maya texture", "Maya color")
 
 
 def _texture_file(shader):
@@ -106,7 +106,7 @@ def shows(sg, current=None):
         return SHOWS_CHOSEN if current == match.MANUAL else SHOWS_BY_NAME
     out = SHOWS_TEXTURE if _texture_file(shader_of(sg)) else SHOWS_COLOR
     colors = _vertex_colors(sg)
-    return out + (", vertex colours (%s)" % colors if colors else "")
+    return out + (", vertex colors (%s)" % colors if colors else "")
 
 
 def groups():

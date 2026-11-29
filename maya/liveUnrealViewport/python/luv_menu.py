@@ -201,8 +201,11 @@ def pick_engine_actor_asset(nodes=None):
         cmds.warning("Live Unreal Viewport: select one or more Engine Actors first")
         return None
     _engine_actor_targets[:] = nodes
-    return cmds.liveUnrealViewport(pickAsset="engineActor",
-                                   pickCallback="import luv_menu; luv_menu._on_engine_actor_picked")
+    try:
+        return cmds.liveUnrealViewport(pickAsset="engineActor",
+                                       pickCallback="import luv_menu; luv_menu._on_engine_actor_picked")
+    except RuntimeError:
+        return None  # the command has said why
 
 
 def _on_engine_actor_picked(path):
@@ -231,7 +234,10 @@ def pull_camera(camera=None):
     if not camera:
         cmds.warning("Live Unreal Viewport: no camera to pull to")
         return None
-    return cmds.liveUnrealViewport(pullCamera=camera)
+    try:
+        return cmds.liveUnrealViewport(pullCamera=camera)
+    except RuntimeError:
+        return None  # the command has said why
 
 
 def focus_on_selection(camera=None, targets=None):

@@ -90,7 +90,7 @@ AActor* Spawn(UWorld* World, const FString& AssetPath, const FString& Label, uin
 	if (!Actor)
 	{
 		OutCode = kErrorNotPlaceable;
-		OutMessage = FString::Printf(TEXT("engine actor '%s': spawning '%s' failed"), *Label, *AssetPath);
+		OutMessage = FString::Printf(TEXT("engine actor '%s': spawning '%s' failed; see UE's Output Log"), *Label, *AssetPath);
 		return nullptr;
 	}
 	if (USceneComponent* Root = Actor->GetRootComponent())

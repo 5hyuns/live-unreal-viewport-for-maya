@@ -848,7 +848,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 		}
 		else
 		{
-			const FString Message = TEXT("no perspective level viewport to take the camera from");
+			const FString Message = TEXT("no perspective level viewport to take the camera from; set a UE level viewport to Perspective, then pull again");
 			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("%s"), *Message);
 			Applied.Warnings.Add(Message);
 		}

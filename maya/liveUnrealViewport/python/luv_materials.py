@@ -373,7 +373,7 @@ def _window_class():
             self.map_tree.setHeaderLabels(["Shading group", "Shader", "UE material", "State", "In Unreal"])
             self.map_tree.headerItem().setToolTip(
                 4, "What UE shows, first that applies: a UE material chosen by hand, a UE material\n"
-                   "matched by name, the Maya file texture, the Maya colour (gray if it cannot be read)")
+                   "matched by name, the Maya file texture, the Maya color (gray if it cannot be read)")
             self.map_tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
             self.map_tree.setAcceptDrops(True)
             self.map_tree.setDragDropMode(QtWidgets.QAbstractItemView.DropOnly)
@@ -479,7 +479,8 @@ def _window_class():
                 return
             for sg in groups:
                 luv_material_sync.set_manual(sg, path)
-            self.status.setText("%d group(s) -> %s" % (len(groups), path or "default material"))
+            self.status.setText(("1 shading group now uses %s" if len(groups) == 1 else "%d shading groups now use %s")
+                                % ((path or "the default material",) if len(groups) == 1 else (len(groups), path or "the default material")))
             self.refresh()
 
         def _candidates_menu(self, item, _column=0):

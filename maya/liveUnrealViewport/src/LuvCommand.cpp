@@ -383,7 +383,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         tracker.update();
         const uint64_t id = tracker.meshNodeId(path);
         if (!id) {
-            displayError(name + " is not a mesh streamed to UE");
+            displayError(name + " is not sent to Unreal (hidden, Maya Only or not a mesh), so there is nothing to bake");
             return MS::kFailure;
         }
         tracker.queueCommand(protocol::CommandKind::BakeToStaticMesh, id);
@@ -421,7 +421,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         // luvUeMaterial.
         ipc::ClientSession* session = connection.session();
         if (!session) {
-            displayError("not connected to UE");
+            displayError("not connected to Unreal: press Start Live in the Live Panel first");
             return MS::kFailure;
         }
         // Maya is in front; let the editor bring its picker window forward.
@@ -628,7 +628,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         }
         ipc::ClientSession* session = connection.session();
         if (!session) {
-            displayError("not connected to UE");
+            displayError("not connected to Unreal: press Start Live in the Live Panel first");
             return MS::kFailure;
         }
         // Maya is in front; let the editor bring its picker window forward.
@@ -652,14 +652,14 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         rect.split(' ', words);
         if (!connection.session() || words.length() != 5) {
             displayError(connection.session() ? "-pickUeActors needs five numbers: x0 y0 x1 y1 single"
-                                              : "not connected to UE");
+                                              : "not connected to Unreal: press Start Live in the Live Panel first");
             return MS::kFailure;
         }
         std::vector<levelPick::Hit> hits;
         double ms = 0.0;
         if (!levelPick::pick(words[0].asDouble(), words[1].asDouble(), words[2].asDouble(), words[3].asDouble(),
                              words[4].asInt() != 0, hits, &ms)) {
-            displayError("UE did not answer the pick");
+            displayError("UE did not answer the pick; check that the Unreal Editor is responding, then click again");
             return MS::kFailure;
         }
         MStringArray out;
@@ -673,7 +673,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         // nodes (Command(ImportSelectedActors); UE answers with one
         // LevelActorInfo event per actor). Returns the import's id.
         if (!connection.session()) {
-            displayError("not connected to UE");
+            displayError("not connected to Unreal: press Start Live in the Live Panel first");
             return MS::kFailure;
         }
         const uint64_t id = levelActors::beginImport();
@@ -710,7 +710,7 @@ MStatus LuvCommand::doIt(const MArgList& args) {
             return MS::kFailure;
         }
         if (!connection.session()) {
-            displayError("not connected to UE");
+            displayError("not connected to Unreal: press Start Live in the Live Panel first");
             return MS::kFailure;
         }
         cameraPull::setTarget(path);

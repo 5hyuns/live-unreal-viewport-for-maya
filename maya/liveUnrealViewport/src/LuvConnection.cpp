@@ -31,12 +31,12 @@ std::wstring suffixFromEnvironment() {
 
 const char* describe(ipc::ConnectResult r) {
     switch (r) {
-        case ipc::ConnectResult::NoServer: return "Unreal Editor with the Live Unreal Viewport plugin is not running.";
-        case ipc::ConnectResult::AlreadyAttached: return "Another Maya session is already connected to that Unreal Editor.";
+        case ipc::ConnectResult::NoServer: return "No Unreal Editor with the Live Unreal Viewport plugin is running; start one with your project, then press Start Live.";
+        case ipc::ConnectResult::AlreadyAttached: return "Another Maya session is already connected to that Unreal Editor; choose another editor, or disconnect the other Maya first.";
         case ipc::ConnectResult::SeveralServers:
-            return "Several Unreal Editors are running; choose one with -editor (pid or project name):";
-        case ipc::ConnectResult::VersionMismatch: return "The Unreal plugin uses a different protocol version; update both plugins.";
-        default: return "Could not create the shared memory for the connection.";
+            return "Several Unreal Editors are running; choose one in the Live Panel (from a script: -connect -editor <pid or project>):";
+        case ipc::ConnectResult::VersionMismatch: return "The Unreal plugin is another version; install both parts from the same installer.";
+        default: return "Could not open the connection to Unreal; restart Maya and the Unreal Editor, then press Start Live again.";
     }
 }
 
@@ -88,7 +88,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
         // Switching editors: keep the current one unless the other is free.
         bool free = false;
         for (const ipc::ServerInfo& s : editors()) free |= s.pid == uePid && s.mayaPid == 0;
-        if (!free) return "That Unreal Editor is not running or another Maya session is connected to it.";
+        if (!free) return "That Unreal Editor is not running or another Maya session is connected to it; choose another editor, or disconnect the other Maya first.";
     }
     disconnect();  // clears a session whose UE went away, or leaves for another editor
 

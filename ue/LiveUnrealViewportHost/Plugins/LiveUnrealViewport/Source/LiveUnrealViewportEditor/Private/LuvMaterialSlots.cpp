@@ -153,8 +153,8 @@ void FLuvMaterialSlots::Load(uint64 SlotId, FSlot& Slot, const FString& Path)
 		P.SlotId = SlotId;
 		P.bError = true;
 		P.Code = Loaded ? 2u : 1u;
-		P.Message = Loaded ? FString::Printf(TEXT("'%s' is not a material; the default material is used."), *Path)
-						   : FString::Printf(TEXT("Material '%s' not found; the default material is used."), *Path);
+		P.Message = Loaded ? FString::Printf(TEXT("'%s' is not a material; the default material is shown (choose a material in the Material Window)."), *Path)
+						   : FString::Printf(TEXT("UE material '%s' was not found; the default material is shown (check the path in the Material Window)."), *Path);
 		UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Slot %llu: %s"), (unsigned long long)SlotId, *P.Message);
 		return;
 	}
