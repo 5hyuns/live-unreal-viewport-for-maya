@@ -2,21 +2,21 @@
 # on a test level, waits for its session, then runs a script from
 # maya/liveUnrealViewport/tests/gui/ in interactive Maya.
 #   tools/run-e2e-check.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore] [-Config Release]
-#                           [-Script e2e_check.py] [-Level /Game/LuvTests/L_AxisTest]
+#                           [-Script alignment_check.py] [-Level /Game/LuvTests/L_AxisTest]
 #                           [-UeArgs '-ExecCmds="r.AntiAliasingMethod 0"'] [-Tag name]
 # -UseModule loads the plugin from the Maya module in dist/maya instead of the build tree.
 # -Windowed starts the editor with its windows on screen (checks that click UE's own windows).
 # -UeArgs adds arguments to the editor's command line; -Tag is appended to the
 # output folder name.
-# Results go to build/e2e-check/<device>/ for e2e_check.py, otherwise to
+# Results go to build/e2e-check/<device>/ for alignment_check.py, otherwise to
 # build/e2e-check/<script name>-<device>/. Analyze the alignment check with
-#   python maya/liveUnrealViewport/tests/gui/analyze_e2e.py build/e2e-check/<device>
-# (run it with -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"', see e2e_check.py)
+#   python maya/liveUnrealViewport/tests/gui/analyze_alignment.py build/e2e-check/<device>
+# (run it with -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"', see alignment_check.py)
 # and the deformed-character check (-Script deform_check.py -Level /Game/LuvTests/L_MeshTest) with
 #   python maya/liveUnrealViewport/tests/gui/analyze_deform.py build/e2e-check/deform_check-<device>
 param(
   [string]$Device = 'VirtualDeviceDx11',
-  [string]$Script = 'e2e_check.py',
+  [string]$Script = 'alignment_check.py',
   [string]$Level = '/Game/LuvTests/L_AxisTest',
   [string]$Config = 'Release',
   [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
@@ -32,7 +32,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
 $prefsBefore = $null; $prefsOk = $true
 $name = [IO.Path]::GetFileNameWithoutExtension($Script)
-$out = if ($name -eq 'e2e_check') { Join-Path $repo "build\e2e-check\$Device" } else { Join-Path $repo "build\e2e-check\$name-$Device" }
+$out = if ($name -eq 'alignment_check') { Join-Path $repo "build\e2e-check\$Device" } else { Join-Path $repo "build\e2e-check\$name-$Device" }
 if ($Tag) { $out = "$out-$Tag" }
 New-Item -ItemType Directory -Force $out | Out-Null
 Get-ChildItem $out -Recurse -File | Remove-Item

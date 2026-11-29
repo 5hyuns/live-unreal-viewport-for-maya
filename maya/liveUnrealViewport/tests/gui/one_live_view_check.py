@@ -1,8 +1,8 @@
 """Live panel check: with the override on in two panels at once, UE's image
 appears in one panel only, and never with the other panel's camera.
 
-Started by tools/run-e2e-check.ps1 -Script live_panel_check.py (see
-analyze_live_panel.py). Panel A looks at a red sphere, panel B at a blue cube;
+Started by tools/run-e2e-check.ps1 -Script one_live_view_check.py (see
+analyze_one_live_view.py). Panel A looks at a red sphere, panel B at a blue cube;
 both windows have the same size. Grabs from the screen (what the user sees):
   a_alone       A live on its own
   both_NN_A/B   both on, while the time changes (as in playback)

@@ -1,6 +1,6 @@
-"""Scores the images written by e2e_check.py.
+"""Scores the images written by alignment_check.py.
 
-  python analyze_e2e.py <result folder>        (needs Pillow and numpy)
+  python analyze_alignment.py <result folder>        (needs Pillow and numpy)
 
 Alignment: the cube is the largest magenta region of a "big" image. In
 the matching "small" image the cube is 1 % smaller and should be hidden by

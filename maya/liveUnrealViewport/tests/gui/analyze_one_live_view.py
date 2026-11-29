@@ -1,4 +1,4 @@
-"""Scores a live_panel_check.py run: python analyze_live_panel.py <run folder>.
+"""Scores a one_live_view_check.py run: python analyze_one_live_view.py <run folder>.
 
 Each grab is classified by its centre colour (red: camera A's object, blue:
 camera B's) and by who drew it: UE (the level's sky, bluish, behind the

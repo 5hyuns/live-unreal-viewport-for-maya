@@ -12,7 +12,7 @@ material, then for each camera and viewport size saves three images:
          mesh is faceted)
   ue     Maya objects hidden: the UE image alone
 
-tests/gui/analyze_e2e.py turns these into numbers.
+tests/gui/analyze_alignment.py turns these into numbers.
 Start UE with -UeArgs '-ExecCmds="r.AntiAliasingMethod 0"': temporal
 anti-aliasing shifts each UE frame, depth included, by up to half a pixel,
 and on the slanted faces of the cube half a pixel is more than the 1 % margin.
@@ -161,5 +161,5 @@ def run():
 
 
 with open(os.path.join(OUT, "started.txt"), "w") as _marker:
-    _marker.write("e2e_check started\n")
+    _marker.write("alignment_check started\n")
 maya.utils.executeDeferred(run)

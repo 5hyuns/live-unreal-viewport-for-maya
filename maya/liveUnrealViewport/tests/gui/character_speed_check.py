@@ -1,6 +1,6 @@
 """Check: interactive speed with a 50k-triangle deformed character.
 
-Started by tools/run-e2e-check.ps1 -Script speed_check.py -Level /Game/LuvTests/L_MeshTest.
+Started by tools/run-e2e-check.ps1 -Script character_speed_check.py -Level /Game/LuvTests/L_MeshTest.
 
 Character (luv_character.py) at 160 x 156 sides: 50,240 triangles, keyed
 over frames 1-LAST. Viewport 1920x1080 with the liveUnrealViewport override,

@@ -1,3 +1,3 @@
 // Maya start-up script for the GUI checks: runs the Python file named by
-// LUV_GUI_SCRIPT (composite_check.py or e2e_check.py).
+// LUV_GUI_SCRIPT (any tests/gui/*_check.py).
 python("exec(open(r'" + getenv("LUV_GUI_SCRIPT") + "').read())");
