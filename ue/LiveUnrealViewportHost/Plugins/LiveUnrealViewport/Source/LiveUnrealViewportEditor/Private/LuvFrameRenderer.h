@@ -80,6 +80,12 @@ public:
 	// Publishes every finished frame (non-blocking).
 	void Poll();
 
+	// While Maya plays back: Maya draws every PeriodSeconds, and drew (sent
+	// a request) at DrawSeconds (FPlatformTime::Seconds()). Finished frames
+	// are then published between two of Maya's draws, so each draw finds a
+	// new one. PeriodSeconds 0 publishes every frame as soon as it is done.
+	void SetPlaybackPacing(double PeriodSeconds, double DrawSeconds);
+
 	// Blocks until the frame with this ticket is published, or the timeout.
 	bool WaitForFrame(uint64 Ticket, double TimeoutSeconds);
 	double LastRenderMs() const { return LastRenderMsValue; }

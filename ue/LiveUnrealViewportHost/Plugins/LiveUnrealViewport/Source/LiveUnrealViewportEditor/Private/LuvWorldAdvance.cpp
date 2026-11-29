@@ -24,6 +24,18 @@ TAutoConsoleVariable<int32> CVarDebugDisableViewportRealtime(TEXT("luv.Debug.Dis
 	TEXT("Test aid: 1 forces the level viewports out of Realtime mode while Maya is connected."),
 	ECVF_Default);
 
+TAutoConsoleVariable<int32> CVarPauseViewportsDuringPlayback(TEXT("luv.PauseLevelViewportsDuringPlayback"), 1,
+	TEXT("1: while Maya plays back, the level viewports leave Realtime mode (they stop redrawing the scene every\n")
+	TEXT("editor frame) and come back when Maya stops, so the editor has the time to render every frame of Maya's.\n")
+	TEXT("0: the level viewports keep their mode."),
+	ECVF_Default);
+
+const FText& PlaybackOverrideName()
+{
+	static const FText Name = LOCTEXT("RealtimeOverridePlayback", "Live Unreal Viewport (Maya playing)");
+	return Name;
+}
+
 const FText& OverrideName()
 {
 	static const FText Name = LOCTEXT("RealtimeOverride", "Live Unreal Viewport");
@@ -107,6 +119,7 @@ void FLuvWorldAdvance::End()
 		}
 	}
 	TickClient.Reset();
+	SetMayaPlaying(false);
 	if (bDebugOverrideAdded)
 	{
 		for (FLevelEditorViewportClient* Client : GEditor->GetLevelViewportClients())
@@ -116,6 +129,31 @@ void FLuvWorldAdvance::End()
 		bDebugOverrideAdded = false;
 	}
 	Mode = 0;
+}
+
+void FLuvWorldAdvance::SetMayaPlaying(bool bPlaying)
+{
+	if (!GEditor)
+	{
+		return;
+	}
+	const bool bPause = bPlaying && Mode != 0 && CVarPauseViewportsDuringPlayback.GetValueOnGameThread() != 0;
+	if (bPause == bPlaybackOverrideAdded)
+	{
+		return;
+	}
+	for (FLevelEditorViewportClient* Client : GEditor->GetLevelViewportClients())
+	{
+		if (bPause)
+		{
+			Client->AddRealtimeOverride(false, PlaybackOverrideName());
+		}
+		else
+		{
+			Client->RemoveRealtimeOverride(PlaybackOverrideName(), false);
+		}
+	}
+	bPlaybackOverrideAdded = bPause;
 }
 
 #undef LOCTEXT_NAMESPACE

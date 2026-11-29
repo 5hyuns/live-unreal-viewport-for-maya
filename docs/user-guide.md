@@ -64,6 +64,7 @@ While connected, the UE editor keeps running at full speed in the background (it
 - **Brightness:** the UE image is encoded for the display as UE's own viewport is, and its auto exposure adapts with the time that passes while you work, so the still view matches the editor viewport from the same camera. Effects and exposure can be changed in the Live Panel (§2).
 - **Speed:** in interactive play the UE image trails Maya by about one UE frame (25–28 ms with a 50k-triangle character on DirectX 11). With very heavy meshes (500k triangles) played at 24 fps, UE follows Maya frame for frame on DirectX 11 (on OpenGL Core see §12); at higher free-running speeds UE shows fewer distinct frames than Maya draws.
 - **Cached playback:** while connected, Maya fills its playback cache only while it plays (cache fill mode `syncOnly`), not in the background: the first playback after a change fills the cache, the next ones play from it. Your own fill mode comes back when you disconnect or quit Maya.
+- **Playback in UE:** while Maya plays back, every Maya frame gets its own UE frame. The Live view shows it three to four frames after Maya's time, and UE's own level viewports pause until Maya stops (`luv.PauseLevelViewportsDuringPlayback`).
 - **GPU Override:** while connected, deformers run on the CPU (the GPU Override evaluator is turned off). Maya does not draw the meshes it streams to Unreal, and reading every deformed mesh back from the GPU costs more than deforming it on the CPU. GPU Override comes back on when you disconnect or quit Maya; if you turn it on yourself while connected, it stays on, at some cost in playback speed.
 
 ## 4. Playblasts
@@ -144,7 +145,8 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 | Variable | Default | Meaning |
 |---|---|---|
 | `luv.WorldAdvance` | 2 | How the editor world keeps ticking while Maya is connected (0 leave as is, 1 realtime level viewports, 2 an invisible realtime client) |
-| `luv.LowLatency` | 1 | Render thread does not run a frame behind while connected (shorter delay) |
+| `luv.LowLatency` | 1 | Render thread does not run a frame behind while connected (shorter delay); while Maya plays back it does, so every frame is rendered |
+| `luv.PauseLevelViewportsDuringPlayback` | 1 | While Maya plays back, UE's level viewports stop redrawing and come back when Maya stops (0: they keep redrawing) |
 | `luv.ReadbackPollMs` | 1 | How often a finished frame is checked for, in ms |
 | `luv.CameraCutWarmup` | 64 | Passes for the first frame after a camera cut |
 | `luv.FrameHistoryReset` | 0 | N > 0: each playblast frame drops temporal history at warm-up pass N − 1 |

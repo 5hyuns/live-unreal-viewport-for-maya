@@ -21,6 +21,11 @@ public:
 	void Begin();
 	void End();
 
+	// While Maya plays back, the level viewports stop redrawing the scene
+	// every editor frame (luv.PauseLevelViewportsDuringPlayback); the world
+	// keeps advancing through the mode chosen in Begin().
+	void SetMayaPlaying(bool bPlaying);
+
 	int32 ActiveMode() const { return Mode; }
 
 	// Editor world ticks seen since Begin(), by kind.
@@ -30,6 +35,7 @@ public:
 private:
 	int32 Mode = 0;
 	bool bDebugOverrideAdded = false;
+	bool bPlaybackOverrideAdded = false;
 	TUniquePtr<FEditorViewportClient> TickClient;
 	FDelegateHandle TickHandle;
 	int32 FullTickCount = 0;

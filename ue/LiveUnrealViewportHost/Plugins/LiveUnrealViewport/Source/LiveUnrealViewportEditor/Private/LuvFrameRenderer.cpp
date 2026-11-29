@@ -23,6 +23,7 @@
 #include "SceneViewExtension.h"
 #include "ShaderCompiler.h"
 #include "TextureResource.h"
+#include "Misc/ScopeLock.h"
 
 namespace
 {
@@ -47,8 +48,9 @@ TAutoConsoleVariable<float> CVarReadbackPollMs(TEXT("luv.ReadbackPollMs"), 1.0f,
 bool GLuvSavedScreenMessages = true;
 }
 
-// All members are used on the render thread only, except LastPublishedOrder,
-// PendingCount and bPollQueued.
+// The slots are used on the render thread and, for frames on the shared GPU
+// path, on the poll thread, always under Lock. LastPublishedOrder,
+// PendingCount and bPollQueued are atomics.
 struct FLuvFrameRenderer::FRingState
 {
 	struct FSlot
@@ -65,6 +67,7 @@ struct FLuvFrameRenderer::FRingState
 		float ApplyMs = 0.0f;
 		float RenderMs = 0.0f;
 		double SubmitSeconds = 0.0;  // FPlatformTime::Seconds() when the frame was submitted
+		double DoneSeconds = 0.0;    // when the poll thread first saw the frame finished (0: not yet)
 		// Shared GPU path: the pair the frame went to and UE's fence value
 		// that marks it written (INDEX_NONE / 0: CPU readback).
 		int32 GpuPair = INDEX_NONE;
@@ -117,8 +120,13 @@ struct FLuvFrameRenderer::FRingState
 	// Publishes finished frames in the order they were rendered.
 	void Poll()
 	{
+		FScopeLock Guard(&Lock);
 		for (;;)
 		{
+			if (Staged.bValid)
+			{
+				return;  // the poll thread hands it to Maya first
+			}
 			int32 Next = INDEX_NONE;
 			for (int32 I = 0; I < kRingSize; ++I)
 			{
@@ -132,6 +140,10 @@ struct FLuvFrameRenderer::FRingState
 				return;
 			}
 			FSlot& Slot = Slots[Next];
+			if (Slot.GpuValue != 0 && PacePeriod.load() > 0.0)
+			{
+				return;  // paced by the poll thread
+			}
 			const bool bReady = Slot.GpuValue != 0
 				? Gpu->IsDone(Slot.GpuValue)
 				: Slot.Color->IsReady() && (!Slot.bDepthValid || Slot.Depth->IsReady());
@@ -139,9 +151,91 @@ struct FLuvFrameRenderer::FRingState
 			{
 				return;
 			}
+			if (Slot.GpuValue == 0 && PacePeriod.load() > 0.0)
+			{
+				// Copied now (the readback is read on this thread), handed
+				// to Maya by the poll thread at the paced time.
+				Stage(Slot);
+				SetPending(Slot, false);
+				continue;
+			}
 			Publish(Slot);
 			SetPending(Slot, false);
 		}
+	}
+
+	// Poll thread: publishes finished frames of the shared GPU path as soon
+	// as UE's fence passes their value, without waiting for the render
+	// thread to get to a poll command (it may be in the middle of a long
+	// frame). The frames then reach Maya as evenly spaced as they were
+	// rendered. Stops at a frame on the CPU path: its readback is read on
+	// the render thread. While pacing, it also hands Maya the CPU-path frame
+	// the render thread staged.
+	void PollGpu()
+	{
+		FScopeLock Guard(&Lock);
+		if (Staged.bValid)
+		{
+			if (!InPublishWindow(Staged.DoneSeconds))
+			{
+				return;
+			}
+			CommitStaged();
+		}
+		for (;;)
+		{
+			int32 Next = INDEX_NONE;
+			for (int32 I = 0; I < kRingSize; ++I)
+			{
+				if (Slots[I].bPending && (Next == INDEX_NONE || Slots[I].Order < Slots[Next].Order))
+				{
+					Next = I;
+				}
+			}
+			if (Next == INDEX_NONE || Slots[Next].GpuValue == 0 || !Gpu->IsDone(Slots[Next].GpuValue))
+			{
+				return;
+			}
+			if (!InPublishWindow(Slots[Next].DoneSeconds))
+			{
+				return;
+			}
+			Publish(Slots[Next]);
+			SetPending(Slots[Next], false);
+		}
+	}
+
+	// Maya shows the newest frame at each of its draws, so two frames
+	// published between the same two draws lose the first one. While Maya
+	// plays back, at most one frame is published per draw interval, in the
+	// middle part of it (a frame that waited a whole interval goes at the
+	// start of the next one). DoneSeconds: when the frame was first seen
+	// finished, set here on the first call.
+	bool InPublishWindow(double& DoneSeconds)
+	{
+		const double Period = PacePeriod.load();
+		if (Period <= 0.0)
+		{
+			return true;
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (DoneSeconds == 0.0)
+		{
+			DoneSeconds = Now;
+		}
+		const double Draw = PaceDraw.load();
+		const double Interval = FMath::FloorToDouble((Now - Draw) / Period);
+		if (LastPacedPublish > 0.0 && FMath::FloorToDouble((LastPacedPublish - Draw) / Period) == Interval)
+		{
+			return false;
+		}
+		const double Phase = (Now - Draw) / Period - Interval;
+		if (Now - DoneSeconds >= Period || (Phase >= 0.3 && Phase <= 0.8))
+		{
+			LastPacedPublish = Now;
+			return true;
+		}
+		return false;
 	}
 
 	void Publish(FSlot& Slot)
@@ -163,6 +257,41 @@ struct FLuvFrameRenderer::FRingState
 			LastPublishedOrder.store(Slot.Order);
 			return;
 		}
+		luv::protocol::SlotTiming Timing{};
+		float GpuMs = 0.0f;
+		CopyToWriteSlot(Slot, Timing, GpuMs);
+		Server.publish(Slot.Seq, Timing, GpuMs);
+		LastPublishedOrder.store(Slot.Order);
+	}
+
+	// CPU path while pacing: the frame goes into the write slot (UE's own
+	// until it is published) and waits there for the poll thread.
+	void Stage(FSlot& Slot)
+	{
+		if (!Server.ensureResponse(Slot.Width, Slot.Height))
+		{
+			UE_LOG(LogLiveUnrealViewport, Warning, TEXT("Could not create the response region (%ux%u)."), Slot.Width, Slot.Height);
+			LastPublishedOrder.store(Slot.Order);
+			return;
+		}
+		CopyToWriteSlot(Slot, Staged.Timing, Staged.GpuMs);
+		Staged.Seq = Slot.Seq;
+		Staged.Order = Slot.Order;
+		Staged.DoneSeconds = 0.0;
+		Staged.bValid = true;
+		bHasStaged.store(true);
+	}
+
+	void CommitStaged()
+	{
+		Server.publish(Staged.Seq, Staged.Timing, Staged.GpuMs);
+		LastPublishedOrder.store(Staged.Order);
+		Staged.bValid = false;
+		bHasStaged.store(false);
+	}
+
+	void CopyToWriteSlot(FSlot& Slot, luv::protocol::SlotTiming& Timing, float& GpuMs)
+	{
 		const luv::ipc::SlotView Out = Server.writeSlot();
 		const size_t RowBytes = size_t(Slot.Width) * 4;
 		const double CopyStart = FPlatformTime::Seconds();
@@ -197,7 +326,7 @@ struct FLuvFrameRenderer::FRingState
 			Slot.Depth->Unlock();
 		}
 
-		luv::protocol::SlotTiming Timing{};
+		Timing = luv::protocol::SlotTiming{};
 		Timing.applyMs = Slot.ApplyMs;
 		Timing.renderMs = Slot.RenderMs;
 		const double Now = FPlatformTime::Seconds();
@@ -205,9 +334,7 @@ struct FLuvFrameRenderer::FRingState
 		Timing.copyMs = float((Now - CopyStart) * 1000.0);
 		// GPU time of the last finished RHI frame: the whole editor frame, which
 		// in a session is mostly this view's render.
-		const float GpuMs = float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
-		Server.publish(Slot.Seq, Timing, GpuMs);
-		LastPublishedOrder.store(Slot.Order);
+		GpuMs = float(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
 	}
 
 	static void FillDepth(const luv::ipc::SlotView& Out, float Value)
@@ -225,6 +352,11 @@ struct FLuvFrameRenderer::FRingState
 	// Used when the scene cannot be rendered (no world, null RHI).
 	void PublishPlaceholder(uint64 Seq, uint64 Order, uint32 Width, uint32 Height)
 	{
+		FScopeLock Guard(&Lock);
+		if (Staged.bValid)
+		{
+			CommitStaged();
+		}
 		if (!Server.ensureResponse(Width, Height))
 		{
 			LastPublishedOrder.store(Order);
@@ -266,6 +398,22 @@ struct FLuvFrameRenderer::FRingState
 	// on the render thread (read by the poll thread).
 	std::atomic<int32> PendingCount{0};
 	std::atomic<bool> bPollQueued{false};
+	FCriticalSection Lock;
+	std::atomic<double> PacePeriod{0.0};  // seconds between Maya's draws while it plays back, 0: off
+	std::atomic<double> PaceDraw{0.0};    // FPlatformTime::Seconds() of one of Maya's draws
+	double LastPacedPublish = 0.0;        // when the poll thread last published while pacing (under Lock)
+	// A CPU-path frame copied into the write slot, not yet handed to Maya
+	// (under Lock; bHasStaged is read by the poll thread without it).
+	struct FStaged
+	{
+		bool bValid = false;
+		uint64 Seq = 0;
+		uint64 Order = 0;
+		luv::protocol::SlotTiming Timing{};
+		float GpuMs = 0.0f;
+		double DoneSeconds = 0.0;
+	} Staged;
+	std::atomic<bool> bHasStaged{false};
 
 	void SetPending(FSlot& Slot, bool bPending)
 	{
@@ -291,6 +439,10 @@ FLuvFrameRenderer::FLuvFrameRenderer(luv::ipc::ServerSession& InServer)
 		while (!bStopPolling.load())
 		{
 			const float IntervalMs = CVarReadbackPollMs.GetValueOnAnyThread();
+			if (IntervalMs > 0.0f && (RingRef->PendingCount.load() > 0 || RingRef->bHasStaged.load()))
+			{
+				RingRef->PollGpu();
+			}
 			if (IntervalMs > 0.0f && RingRef->PendingCount.load() > 0 && !RingRef->bPollQueued.exchange(true))
 			{
 				ENQUEUE_RENDER_COMMAND(LuvPollSoon)([RingRef](FRHICommandListImmediate&) {
@@ -370,6 +522,7 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	TSharedPtr<FLuvDepthViewExtension, ESPMode::ThreadSafe> Extension = DepthExtension;
 	TSharedPtr<int32, ESPMode::ThreadSafe> SlotIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
 	ENQUEUE_RENDER_COMMAND(LuvBeginFrame)([RingRef, SlotIndex, Size](FRHICommandListImmediate&) {
+		FScopeLock Guard(&RingRef->Lock);
 		*SlotIndex = RingRef->Acquire(Size);
 		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
 		Slot.GpuValue = 0;
@@ -437,6 +590,7 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	auto SetReadbackTarget = [&RingRef, &Extension, &SlotIndex, Size]()
 	{
 		ENQUEUE_RENDER_COMMAND(LuvReadbackPass)([RingRef, Extension, SlotIndex, Size](FRHICommandListImmediate&) {
+			FScopeLock Guard(&RingRef->Lock);
 			FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
 			if (Slot.GpuPair != INDEX_NONE)
 			{
@@ -486,6 +640,7 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	const float RenderMs = float((SubmitSeconds - Start) * 1000.0);
 	ENQUEUE_RENDER_COMMAND(LuvEndFrame)([RingRef, Extension, SlotIndex, TargetResource, Seq, Order, W, H, ApplyMs,
 											RenderMs, SubmitSeconds](FRHICommandListImmediate& RHICmdList) {
+		FScopeLock Guard(&RingRef->Lock);
 		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
 		// The depth pass clears its target once it has run. If it is still
 		// set, the renderer took a path without a deferred base pass.
@@ -501,6 +656,7 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 			Slot.Color->EnqueueCopy(RHICmdList, TargetResource->GetRenderTargetTexture());
 		}
 		Slot.Seq = Seq;
+		Slot.DoneSeconds = 0.0;
 		Slot.Width = W;
 		Slot.Height = H;
 		Slot.Order = Order;
@@ -625,6 +781,12 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 	ENQUEUE_RENDER_COMMAND(LuvRestoreScreenWarnings)([](FRHICommandListImmediate&) {
 		GAreScreenMessagesEnabled = GLuvSavedScreenMessages;
 	});
+}
+
+void FLuvFrameRenderer::SetPlaybackPacing(double PeriodSeconds, double DrawSeconds)
+{
+	Ring->PaceDraw.store(DrawSeconds);
+	Ring->PacePeriod.store(PeriodSeconds);
 }
 
 void FLuvFrameRenderer::Poll()

@@ -48,7 +48,8 @@ TAutoConsoleVariable<float> CVarSequencerSyncOffset(TEXT("luv.SequencerSyncOffse
 	TEXT("Seconds added to Maya's time when luv.SequencerSync moves the Sequencer playhead."), ECVF_Default);
 TAutoConsoleVariable<int32> CVarLowLatency(TEXT("luv.LowLatency"), 1,
 	TEXT("1: while Maya is connected, the render thread does not run a frame behind the game thread ")
-	TEXT("(r.OneFrameThreadLag 0), so each frame reaches Maya sooner. The previous value comes back on disconnect."),
+	TEXT("(r.OneFrameThreadLag 0), so each frame reaches Maya sooner. While Maya plays back, the previous value ")
+	TEXT("applies, so every frame is rendered. The previous value comes back on disconnect."),
 	ECVF_Default);
 
 TAutoConsoleVariable<int32> CVarPlayblastResetParticles(TEXT("luv.PlayblastResetParticles"), 0,
@@ -368,6 +369,7 @@ void FLuvSession::RunIo()
 		}
 		KnownPid = Server->clientPid();
 		Event.ClientPid = KnownPid;
+		Event.ReceivedSeconds = FPlatformTime::Seconds();
 		IoEvents.Enqueue(MoveTemp(Event));
 		IoEventQueued->Trigger();
 	}
@@ -485,6 +487,12 @@ void FLuvSession::Tick(float DeltaTime)
 		const bool bLast = Index == Pending.Num() - 1;
 		const bool bDeterministic = (Header->flags & kRequestDeterministic) != 0;
 		HandleRequest(Bytes, bLast || bDeterministic);
+		// Maya sends a request as it draws: the time it arrived marks one of
+		// Maya's draws.
+		if (Renderer)
+		{
+			Renderer->SetPlaybackPacing(bMayaPlaying && MayaFps > 0.0 ? 1.0 / MayaFps : 0.0, Pending[Index].ReceivedSeconds);
+		}
 	}
 	RenderEditorChange(RenderCount != RendersBefore, bCompiling);
 	Status.bPlayblast = Playblast.IsActive();
@@ -535,6 +543,11 @@ void FLuvSession::OnDisconnected()
 	Playblast.OnDisconnect();
 	Status.bPlayblast = false;
 	bHoldingFrame = false;
+	bMayaPlaying = false;
+	if (Renderer)
+	{
+		Renderer->SetPlaybackPacing(0.0, 0.0);
+	}
 	LevelActors.Reset();  // the actors stay where they are
 	LevelList.Stop();
 	LevelListPending = FLuvLevelList::FOut();
@@ -739,6 +752,13 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 	// whatever follows it (OnMayaTimeChanged) is seen in this frame.
 	if (bHaveTime)
 	{
+		bMayaPlaying = MayaTime.bPlaying && !View.bDeterministic;
+		MayaFps = MayaTime.Fps;
+		SetThreadLagForPlayback(bMayaPlaying);
+		if (WorldAdvance)
+		{
+			WorldAdvance->SetMayaPlaying(bMayaPlaying);
+		}
 		MayaTime.bPlayblast = Frame.bPlayblast;
 		if (ULiveUnrealViewportSubsystem* Subsystem = ULiveUnrealViewportSubsystem::Get())
 		{
@@ -1287,6 +1307,26 @@ void FLuvSession::BeginLowLatency()
 	UE_LOG(LogLiveUnrealViewport, Log, TEXT("r.OneFrameThreadLag 0 while Maya is connected (was %d)."), SavedThreadLag);
 }
 
+// While Maya plays back, every one of its frames must be rendered: the
+// render thread goes back to running a frame behind the game thread (the
+// value from before the session), so a frame of the game thread and one of
+// the render thread overlap instead of following each other. With both in
+// one frame, a scene where everything moves can take longer than one frame
+// of Maya's, and the older of two requests that arrive in one editor frame
+// is not rendered. Camera moves and edits keep the shorter delay.
+void FLuvSession::SetThreadLagForPlayback(bool bPlaying)
+{
+	if (!bLowLatencyActive || bPlaying == bLagForPlayback)
+	{
+		return;
+	}
+	if (IConsoleVariable* ThreadLag = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag")))
+	{
+		bLagForPlayback = bPlaying;
+		ThreadLag->Set(bPlaying ? SavedThreadLag : 0, EConsoleVariableFlags(ThreadLag->GetFlags() & ECVF_SetByMask));
+	}
+}
+
 void FLuvSession::EndLowLatency()
 {
 	if (!bLowLatencyActive)
@@ -1294,6 +1334,7 @@ void FLuvSession::EndLowLatency()
 		return;
 	}
 	bLowLatencyActive = false;
+	bLagForPlayback = false;
 	if (IConsoleVariable* ThreadLag = IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag")))
 	{
 		ThreadLag->Set(SavedThreadLag, EConsoleVariableFlags(ThreadLag->GetFlags() & ECVF_SetByMask));

@@ -13,7 +13,8 @@ Two phases, both from Maya's own event loop (no forced refresh):
   playback  "play every frame" capped at real time (24 fps, film) over the
             range
 Per phase, result.json lists mayaFps (Maya draws per second), ueFps
-(distinct UE frames shown per second) and averages per request / per UE
+(distinct UE frames shown per second; for playback the frames of its
+requests, also those shown just after it stops) and averages per request / per UE
 frame of extract, write, UE apply, UE render, readback and GPU time.
 pass: both phases reach MIN_FPS for Maya and UE. The camera stays selected,
 as something usually is while a user works.
@@ -166,7 +167,22 @@ def start_playback():
 
 
 def end_playback(now):
-    RESULT["phases"].append(summary("playback", STATE["before"], counters(), now - STATE["since"]))
+    # UE's frames of the last requests are still on their way when playback
+    # stops: they are counted once the last request's image is shown.
+    end = counters()
+    STATE.update(phase="drain", end=end, endTime=now, drainUntil=now + 1.0)
+
+
+def end_drain(now):
+    end = STATE["end"]
+    shown = counters()
+    phase = summary("playback", STATE["before"], end, STATE["endTime"] - STATE["since"])
+    frames = int(shown.get("ueFrames", 0) - STATE["before"].get("ueFrames", 0))
+    phase["ueFrames"] = frames
+    phase["ueFps"] = round(frames / (STATE["endTime"] - STATE["since"]), 2)
+    phase["pass"] = phase["mayaFps"] >= MIN_FPS and phase["ueFps"] >= MIN_FPS
+    phase["lastShownAfterStop"] = shown.get("shownSeq", 0) >= end.get("lastSentSeq", 0)
+    RESULT["phases"].append(phase)
     STATE["timer"].stop()
     cmds.refresh(currentView=True, fileExtension="png", filename=os.path.join(OUT, "last.png"))
     RESULT["status"] = cmds.liveUnrealViewport(status=True, verbose=True)
@@ -182,6 +198,11 @@ def tick():
         if phase == "play":
             if not cmds.play(query=True, state=True):
                 end_playback(now)
+            return
+        if phase == "drain":
+            c = counters()
+            if c.get("shownSeq", 0) >= STATE["end"].get("lastSentSeq", 0) or now >= STATE["drainUntil"]:
+                end_drain(now)
             return
         STATE["angle"] += ORBIT_SPEED * (now - STATE["last"])
         STATE["last"] = now
