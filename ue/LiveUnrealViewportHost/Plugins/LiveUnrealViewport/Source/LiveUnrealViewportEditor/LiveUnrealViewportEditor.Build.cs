@@ -9,6 +9,7 @@ public class LiveUnrealViewportEditor : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"ApplicationCore",
 			"Core",
 			"CoreUObject",
 			"Engine",

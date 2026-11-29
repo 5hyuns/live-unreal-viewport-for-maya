@@ -122,7 +122,6 @@ private:
 	bool KeepEditorAtFullSpeed() const { return true; }
 	void BeginLowLatency();
 	void EndLowLatency();
-	void SetThreadLagForPlayback(bool bPlaying);
 
 	std::unique_ptr<luv::ipc::ServerSession> Server;
 	TUniquePtr<FLuvFrameRenderer> Renderer;
@@ -177,7 +176,6 @@ private:
 	int32 SavedThreadLag = 1;
 	bool bMayaPlaying = false;     // the last request's time: Maya plays back (not a playblast)
 	double MayaFps = 0.0;          // the last request's time: Maya's frame rate
-	bool bLagForPlayback = false;  // Maya plays back: r.OneFrameThreadLag is SavedThreadLag again
 	LuvCoords::EMayaUp LastUp = LuvCoords::EMayaUp::Y;
 	double ApplyMsSinceRender = 0.0;
 	double NextFileCheckAt = 0.0;  // when texture files in use are checked for changes  // applied requests not yet shown in a rendered frame

@@ -78,6 +78,9 @@ public:
 	virtual UMaterialInterface* GetMaterial(int32 ElementIndex) const override;
 	virtual UBodySetup* GetBodySetup() override { return bMayaCollision ? CollisionBody.Get() : nullptr; }
 
+protected:
+	virtual void OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport) override;
+
 private:
 	void CookCollision();
 	void FinishCollisionCook(bool bSuccess, UBodySetup* Body);
@@ -101,5 +104,6 @@ private:
 	FBox3f Bounds = FBox3f(ForceInit);
 	uint32 ProxyVertexCount = 0;
 	bool bDeforming = false;
+	bool bProxyMirrored = false;  // the transform the proxy was made with flips the winding
 	int32 RenderRebuildCount = 0;
 };

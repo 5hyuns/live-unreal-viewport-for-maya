@@ -229,6 +229,18 @@ bool ULuvMeshComponent::ContainsPhysicsTriMeshData(bool InUseAllTriData) const
 	return bMayaCollision && Frame && Frame->Positions.Num() > 0 && Topology.Indices.Num() >= 3;
 }
 
+// A move keeps the proxy's cached draw commands; their face winding was taken
+// from the transform the proxy was made with, so a transform that mirrors the
+// mesh the other way makes a new proxy.
+void ULuvMeshComponent::OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport)
+{
+	Super::OnUpdateTransform(UpdateTransformFlags, Teleport);
+	if (SceneProxy && (GetComponentTransform().GetDeterminant() < 0.0f) != bProxyMirrored)
+	{
+		MarkRenderStateDirty();
+	}
+}
+
 FPrimitiveSceneProxy* ULuvMeshComponent::CreateSceneProxy()
 {
 	ProxyVertexCount = 0;
@@ -237,6 +249,7 @@ FPrimitiveSceneProxy* ULuvMeshComponent::CreateSceneProxy()
 		return nullptr;
 	}
 	ProxyVertexCount = Topology.NumVertices;
+	bProxyMirrored = GetComponentTransform().GetDeterminant() < 0.0f;
 	++RenderRebuildCount;
 	UE_LOG(LogLuvMesh, Log, TEXT("%s: render buffers created (%u vertices, %d indices, build %d%s)"), *GetName(),
 		Topology.NumVertices, Topology.Indices.Num(), RenderRebuildCount, bDeforming ? TEXT(", deforming") : TEXT(""));

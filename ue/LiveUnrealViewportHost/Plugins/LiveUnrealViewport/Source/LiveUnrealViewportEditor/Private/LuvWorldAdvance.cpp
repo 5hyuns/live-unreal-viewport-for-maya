@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "EditorViewportClient.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "LevelEditorViewport.h"
 #include "LuvLog.h"
 
@@ -25,8 +26,9 @@ TAutoConsoleVariable<int32> CVarDebugDisableViewportRealtime(TEXT("luv.Debug.Dis
 	ECVF_Default);
 
 TAutoConsoleVariable<int32> CVarPauseViewportsDuringPlayback(TEXT("luv.PauseLevelViewportsDuringPlayback"), 1,
-	TEXT("1: while Maya plays back, the level viewports leave Realtime mode (they stop redrawing the scene every\n")
-	TEXT("editor frame) and come back when Maya stops, so the editor has the time to render every frame of Maya's.\n")
+	TEXT("1: while Maya plays back and the editor is not the active application, the level viewports leave Realtime\n")
+	TEXT("mode (they stop redrawing the scene every editor frame) and come back when Maya stops or the editor is\n")
+	TEXT("brought to the front, which leaves the editor more time to render Maya's frames.\n")
 	TEXT("0: the level viewports keep their mode."),
 	ECVF_Default);
 
@@ -137,7 +139,8 @@ void FLuvWorldAdvance::SetMayaPlaying(bool bPlaying)
 	{
 		return;
 	}
-	const bool bPause = bPlaying && Mode != 0 && CVarPauseViewportsDuringPlayback.GetValueOnGameThread() != 0;
+	const bool bPause = bPlaying && Mode != 0 && CVarPauseViewportsDuringPlayback.GetValueOnGameThread() != 0 &&
+		!FPlatformApplicationMisc::IsThisApplicationForeground();
 	if (bPause == bPlaybackOverrideAdded)
 	{
 		return;

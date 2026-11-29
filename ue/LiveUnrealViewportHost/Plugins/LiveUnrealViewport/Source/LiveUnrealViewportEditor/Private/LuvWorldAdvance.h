@@ -21,9 +21,10 @@ public:
 	void Begin();
 	void End();
 
-	// While Maya plays back, the level viewports stop redrawing the scene
-	// every editor frame (luv.PauseLevelViewportsDuringPlayback); the world
-	// keeps advancing through the mode chosen in Begin().
+	// While Maya plays back and the editor is in the background, the level
+	// viewports stop redrawing the scene every editor frame
+	// (luv.PauseLevelViewportsDuringPlayback); the world keeps advancing
+	// through the mode chosen in Begin(). Called with every request.
 	void SetMayaPlaying(bool bPlaying);
 
 	int32 ActiveMode() const { return Mode; }

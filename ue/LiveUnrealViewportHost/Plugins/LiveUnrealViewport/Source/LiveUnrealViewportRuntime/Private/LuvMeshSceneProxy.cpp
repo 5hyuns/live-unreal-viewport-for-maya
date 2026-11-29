@@ -57,6 +57,9 @@ FLuvMeshSceneProxy::FLuvMeshSceneProxy(ULuvMeshComponent* Component, const FLuvM
 	}
 	else
 	{
+		// The static draw commands read the transform from the proxy's
+		// primitive data, so a move does not rebuild them.
+		bStaticElementsAlwaysUseProxyPrimitiveUniformBuffer = true;
 		// Without colors every vertex is white, so a material that multiplies by
 		// the vertex color looks the same as without it.
 		const bool bUV1 = uint32(Topology.UV1.Num()) == NumVertices;

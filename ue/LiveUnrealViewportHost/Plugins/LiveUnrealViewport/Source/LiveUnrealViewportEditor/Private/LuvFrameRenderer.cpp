@@ -46,6 +46,11 @@ TAutoConsoleVariable<float> CVarReadbackPollMs(TEXT("luv.ReadbackPollMs"), 1.0f,
 
 // GAreScreenMessagesEnabled while one of our view families renders (render thread only).
 bool GLuvSavedScreenMessages = true;
+
+// Parts of a Maya draw interval in which no frame is published while Maya
+// plays back (see InPublishWindow).
+constexpr double kPaceEarlySeconds = 0.002;
+constexpr double kPaceLateSeconds = 0.006;
 }
 
 // The slots are used on the render thread and, for frames on the shared GPU
@@ -67,7 +72,6 @@ struct FLuvFrameRenderer::FRingState
 		float ApplyMs = 0.0f;
 		float RenderMs = 0.0f;
 		double SubmitSeconds = 0.0;  // FPlatformTime::Seconds() when the frame was submitted
-		double DoneSeconds = 0.0;    // when the poll thread first saw the frame finished (0: not yet)
 		// Shared GPU path: the pair the frame went to and UE's fence value
 		// that marks it written (INDEX_NONE / 0: CPU readback).
 		int32 GpuPair = INDEX_NONE;
@@ -176,7 +180,7 @@ struct FLuvFrameRenderer::FRingState
 		FScopeLock Guard(&Lock);
 		if (Staged.bValid)
 		{
-			if (!InPublishWindow(Staged.DoneSeconds))
+			if (!InPublishWindow())
 			{
 				return;
 			}
@@ -196,7 +200,7 @@ struct FLuvFrameRenderer::FRingState
 			{
 				return;
 			}
-			if (!InPublishWindow(Slots[Next].DoneSeconds))
+			if (!InPublishWindow())
 			{
 				return;
 			}
@@ -206,12 +210,12 @@ struct FLuvFrameRenderer::FRingState
 	}
 
 	// Maya shows the newest frame at each of its draws, so two frames
-	// published between the same two draws lose the first one. While Maya
-	// plays back, at most one frame is published per draw interval, in the
-	// middle part of it (a frame that waited a whole interval goes at the
-	// start of the next one). DoneSeconds: when the frame was first seen
-	// finished, set here on the first call.
-	bool InPublishWindow(double& DoneSeconds)
+	// published between the same two draws lose the first one, and a frame
+	// published just before a draw may miss it. While Maya plays back, at
+	// most one frame is published per draw interval, and not in its first
+	// kPaceEarlySeconds or last kPaceLateSeconds: a frame finished late in
+	// an interval waits for the next one.
+	bool InPublishWindow()
 	{
 		const double Period = PacePeriod.load();
 		if (Period <= 0.0)
@@ -219,23 +223,16 @@ struct FLuvFrameRenderer::FRingState
 			return true;
 		}
 		const double Now = FPlatformTime::Seconds();
-		if (DoneSeconds == 0.0)
-		{
-			DoneSeconds = Now;
-		}
 		const double Draw = PaceDraw.load();
 		const double Interval = FMath::FloorToDouble((Now - Draw) / Period);
-		if (LastPacedPublish > 0.0 && FMath::FloorToDouble((LastPacedPublish - Draw) / Period) == Interval)
+		const double IntervalStart = Draw + Interval * Period;
+		const double Phase = Now - IntervalStart;
+		if (LastPacedPublish >= IntervalStart || Phase < kPaceEarlySeconds || Phase > Period - kPaceLateSeconds)
 		{
 			return false;
 		}
-		const double Phase = (Now - Draw) / Period - Interval;
-		if (Now - DoneSeconds >= Period || (Phase >= 0.3 && Phase <= 0.8))
-		{
-			LastPacedPublish = Now;
-			return true;
-		}
-		return false;
+		LastPacedPublish = Now;
+		return true;
 	}
 
 	void Publish(FSlot& Slot)
@@ -277,7 +274,6 @@ struct FLuvFrameRenderer::FRingState
 		CopyToWriteSlot(Slot, Staged.Timing, Staged.GpuMs);
 		Staged.Seq = Slot.Seq;
 		Staged.Order = Slot.Order;
-		Staged.DoneSeconds = 0.0;
 		Staged.bValid = true;
 		bHasStaged.store(true);
 	}
@@ -401,7 +397,7 @@ struct FLuvFrameRenderer::FRingState
 	FCriticalSection Lock;
 	std::atomic<double> PacePeriod{0.0};  // seconds between Maya's draws while it plays back, 0: off
 	std::atomic<double> PaceDraw{0.0};    // FPlatformTime::Seconds() of one of Maya's draws
-	double LastPacedPublish = 0.0;        // when the poll thread last published while pacing (under Lock)
+	double LastPacedPublish = 0.0;        // when a frame was last published while pacing (under Lock)
 	// A CPU-path frame copied into the write slot, not yet handed to Maya
 	// (under Lock; bHasStaged is read by the poll thread without it).
 	struct FStaged
@@ -411,7 +407,6 @@ struct FLuvFrameRenderer::FRingState
 		uint64 Order = 0;
 		luv::protocol::SlotTiming Timing{};
 		float GpuMs = 0.0f;
-		double DoneSeconds = 0.0;
 	} Staged;
 	std::atomic<bool> bHasStaged{false};
 
@@ -522,6 +517,10 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	TSharedPtr<FLuvDepthViewExtension, ESPMode::ThreadSafe> Extension = DepthExtension;
 	TSharedPtr<int32, ESPMode::ThreadSafe> SlotIndex = MakeShared<int32, ESPMode::ThreadSafe>(INDEX_NONE);
 	ENQUEUE_RENDER_COMMAND(LuvBeginFrame)([RingRef, SlotIndex, Size](FRHICommandListImmediate&) {
+		// A readback that finished while the render thread was busy with the
+		// rest of its frame is published before this frame is rendered, not
+		// after it.
+		RingRef->Poll();
 		FScopeLock Guard(&RingRef->Lock);
 		*SlotIndex = RingRef->Acquire(Size);
 		FRingState::FSlot& Slot = RingRef->Slots[*SlotIndex];
@@ -656,7 +655,6 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 			Slot.Color->EnqueueCopy(RHICmdList, TargetResource->GetRenderTargetTexture());
 		}
 		Slot.Seq = Seq;
-		Slot.DoneSeconds = 0.0;
 		Slot.Width = W;
 		Slot.Height = H;
 		Slot.Order = Order;
