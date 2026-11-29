@@ -376,6 +376,7 @@ def _window_class():
 
             # --- connection ---
             self.editor = QtWidgets.QComboBox()
+            self.editor.setToolTip("The Unreal Editor that renders for this Maya (project name and process id)")
             rescan = QtWidgets.QPushButton("Refresh")
             rescan.setObjectName("luvFlat")
             rescan.setToolTip("List the Unreal Editors and Maya viewports again")
@@ -384,12 +385,14 @@ def _window_class():
             editor_row.addWidget(self.editor, 1)
             editor_row.addWidget(rescan)
             self.viewport = QtWidgets.QComboBox()
+            self.viewport.setToolTip("The Maya viewport that shows UE's image")
             for combo in (self.editor, self.viewport):
                 combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
                 combo.setMinimumContentsLength(12)
                 combo.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
             self.live = QtWidgets.QPushButton()
             self.live.setObjectName("luvLiveButton")
+            self.live.setToolTip("Connect to the chosen editor and show UE in the chosen viewport, or disconnect")
             self.live.setCursor(QtCore.Qt.PointingHandCursor)
             self.live.clicked.connect(self.toggle)
             self.status = QtWidgets.QLabel()
@@ -422,15 +425,18 @@ def _window_class():
             view.form.addRow(shutter)
 
             self.auto_exposure = QtWidgets.QCheckBox("Auto exposure")
+            self.auto_exposure.setToolTip("On: follow the level's exposure, with Compensation on top. Off: use Fixed EV100")
             self.auto_exposure.toggled.connect(self._auto_exposure)
             view.form.addRow(self.auto_exposure)
             self.compensation = QtWidgets.QDoubleSpinBox()
+            self.compensation.setToolTip("Exposure on top of the level's auto exposure, in EV")
             self.compensation.setRange(-10.0, 10.0)
             self.compensation.setSingleStep(0.5)
             self.compensation.setSuffix(" EV")
             self.compensation_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
             self.compensation_slider.setRange(-10, 10)  # half stops: -5 .. +5 EV
             self.ev100 = QtWidgets.QDoubleSpinBox()
+            self.ev100.setToolTip("Fixed exposure while Auto exposure is off; a higher value is darker")
             self.ev100.setRange(-10.0, 20.0)
             self.ev100.setSingleStep(0.5)
             self.ev100_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
@@ -453,8 +459,10 @@ def _window_class():
 
             # --- render ---
             self.output = QtWidgets.QComboBox()
+            self.output.setToolTip("What UE shows: the lit image, base color without lighting, normals or depth")
             self.output.addItems(OUTPUT_MODES)
             self.screen = QtWidgets.QSpinBox()
+            self.screen.setToolTip("UE's render resolution in percent of the viewport size")
             self.screen.setRange(10, 200)
             self.screen.setSuffix(" %")
             self.warmup = QtWidgets.QSpinBox()
@@ -471,7 +479,9 @@ def _window_class():
 
             # --- scene ---
             self.lights = QtWidgets.QCheckBox("Send Maya lights to UE")
+            self.lights.setToolTip("Maya's lights become UE lights; off: only the level's lights")
             self.scale = QtWidgets.QDoubleSpinBox()
+            self.scale.setToolTip("Multiplies the intensity of every Maya light sent to UE")
             self.scale.setRange(0.0, 1000.0)
             self.scale.setDecimals(3)
             self.scale.setSingleStep(0.1)
@@ -479,6 +489,7 @@ def _window_class():
             self.level.setPlaceholderText("/Game/Maps/MyLevel")
             self.level.setToolTip("Empty: the level open in UE")
             open_level = QtWidgets.QPushButton("Open")
+            open_level.setToolTip("Open this level in UE")
             open_level.setObjectName("luvFlat")
             open_level.clicked.connect(self._open_level)
             level_row = QtWidgets.QHBoxLayout()

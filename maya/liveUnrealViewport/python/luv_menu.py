@@ -348,6 +348,24 @@ ITEMS = [
     ("Help", show_help),
 ]
 
+# One line in Maya's help line for each item.
+ANNOTATIONS = {
+    "Live Panel...": "Connect to an Unreal Editor and show UE's image in a Maya viewport",
+    "Material Window": "Choose which UE material each shading group uses",
+    "Create Engine Actor": "Add a node that places a UE asset (mesh, Niagara system or Blueprint) in UE from Maya",
+    "Pick Engine Actor Asset in UE...": "Choose the UE asset of the selected Engine Actors in UE's asset picker",
+    "Import Selected UE Actors": "Bring the actors selected in UE's level into Maya, to move them from Maya",
+    "Pull UE Camera to This Panel's Camera": "Copy the view of UE's level viewport onto the camera of the focused Maya panel",
+    "Focus Camera on Selection": "Set the focus distance of the focused panel's camera to the selection",
+    "Bake Selection to Static Mesh": "Save the selected meshes' current shape as static mesh assets in UE",
+    "Collision On for Selection": "UE builds collision for the selected meshes (traces hit them in the editor)",
+    "Collision Off for Selection": "UE builds no collision for the selected meshes",
+    "Maya Only On for Selection": "Maya draws the selected meshes and UE does not get them",
+    "Maya Only Off for Selection": "Send the selected meshes to UE again",
+    "Lighting Channels for Selection...": "Choose the UE lighting channels of the selected meshes, GPU caches or lights",
+    "Help": "Open the Live Unreal Viewport user guide",
+}
+
 
 def install():
     remove()
@@ -358,7 +376,8 @@ def install():
             cmds.menuItem(divider=True, parent=MENU)
         else:
             label, fn = item
-            cmds.menuItem(label=label, parent=MENU, command=lambda *_, f=fn: f())
+            cmds.menuItem(label=label, parent=MENU, annotation=ANNOTATIONS.get(label, ""),
+                          command=lambda *_, f=fn: f())
     import luv_material_sync
     luv_material_sync.install()
     return MENU

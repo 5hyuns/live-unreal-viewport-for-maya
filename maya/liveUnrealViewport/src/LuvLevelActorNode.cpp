@@ -28,7 +28,6 @@
 #include <maya/MUserData.h>
 
 #include <cctype>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -255,7 +254,6 @@ struct ListState {
     uint32_t doneCount = 0;
     bool scheduled = false;
     std::set<std::string> listed;  // GUIDs of the list being received
-    std::chrono::steady_clock::time_point firstAt;
     bool timing = false;
 };
 ListState gList;
@@ -429,11 +427,9 @@ void applyList() {
     if (done) {
         gList.listed.clear();
         if (gList.timing) {
-            const double ms =
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gList.firstAt).count();
             char text[160];
-            std::snprintf(text, sizeof text, "Live Unreal Viewport: %u UE level actors listed under |%s (%.0f ms).",
-                          gList.doneCount, kGroupName, ms);
+            std::snprintf(text, sizeof text, "Live Unreal Viewport: %u UE level actors listed under |%s.",
+                          gList.doneCount, kGroupName);
             MGlobal::displayInfo(text);
             gList.timing = false;
         }
@@ -458,10 +454,7 @@ void scheduleApply() {
 void onListed(const std::string& guid, const std::string& label, const std::string& path, const std::string& folder,
               const double world[4][4], const double boundsMin[3], const double boundsMax[3]) {
     if (guid.size() != 32) return;
-    if (!gList.timing) {
-        gList.timing = true;
-        gList.firstAt = std::chrono::steady_clock::now();
-    }
+    gList.timing = true;
     ListEntry e{guid, label, path, folder, {}, {}, {}};
     std::memcpy(e.world, world, sizeof e.world);
     std::memcpy(e.boundsMin, boundsMin, sizeof e.boundsMin);

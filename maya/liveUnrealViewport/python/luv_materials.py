@@ -310,10 +310,13 @@ def _window_class():
 
             pick = QtWidgets.QPushButton("Pick in UE")
             pick.clicked.connect(self._pick)
+            pick.setToolTip("Choose the UE material of the selected shading group in UE's asset picker")
             assign = QtWidgets.QPushButton("Assign to selection")
             assign.clicked.connect(self._assign)
+            assign.setToolTip("Give the selected objects or faces a new shading group that stands for the UE material")
             clear = QtWidgets.QPushButton("Clear")
             clear.clicked.connect(self._clear)
+            clear.setToolTip("The selected shading group goes back to the default material")
             self.status = QtWidgets.QLabel()
 
             buttons = QtWidgets.QHBoxLayout()
@@ -395,7 +398,7 @@ def _window_class():
                     ("Refresh UE list", self._refresh_ue_request, "Ask UE again for its materials under /Game"),
                     ("Use selected UE material", self._use_ue_selection,
                      "Give the selected groups the material selected in the UE list"),
-                    ("Clear selected", self._clear_mapping, "Selected groups: UE's default material, kept so"),
+                    ("Clear selected", self._clear_mapping, "The selected groups show the default material and are not matched by name again"),
                     ("Back to automatic", self._release_mapping, "Selected groups: matched by name again"),
                     ("Folder hint...", self._folder_hint,
                      "UE folder whose materials win for the selected group's reference")):
@@ -589,6 +592,7 @@ def _window_class():
                 self.params.setCellWidget(row, 2, self._editor(sg, p))
                 reset = QtWidgets.QPushButton("Reset")
                 reset.setEnabled(p.value is not None)
+                reset.setToolTip("Use the material's own value again")
                 reset.clicked.connect(lambda _=False, n=p.name: self._reset(sg, n))
                 self.params.setCellWidget(row, 3, reset)
 

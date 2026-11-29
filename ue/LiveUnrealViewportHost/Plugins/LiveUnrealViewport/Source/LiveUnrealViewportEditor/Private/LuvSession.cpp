@@ -843,8 +843,7 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			LuvCoords::CameraToMaya(Camera.Pose, LastUp, Maya);
 			const FString Message = FString::Printf(TEXT("viewport camera sent: position %.4f %.4f %.4f, horizontal FOV %.4f"),
 				Maya[3][0], Maya[3][1], Maya[3][2], Camera.HorizontalFovDegrees);
-			UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s"), *Message);
-			Applied.Infos.Add(Message);
+			UE_LOG(LogLiveUnrealViewport, Log, TEXT("%s"), *Message);  // Maya prints its own line
 		}
 		else
 		{
