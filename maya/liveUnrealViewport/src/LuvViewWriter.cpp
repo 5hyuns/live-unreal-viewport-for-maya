@@ -65,9 +65,6 @@ bool writeViewRecords(RecordWriter& w, const MHWRender::MFrameContext& frame, co
         r->outputMode = settings.outputMode;
         r->flags = options.flags;
         r->engineWarmupCount = options.engineWarmupCount;
-        r->viewFlags = settings.viewFlags;
-        r->exposureCompensation = settings.exposureCompensation;
-        r->fixedEv100 = settings.fixedEv100;
         w.end(r);
     } else {
         w.end<RenderSettingsRecord>(nullptr);

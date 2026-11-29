@@ -40,10 +40,7 @@ class Model(unittest.TestCase):
         m = self.model
         self.assertEqual({n: m.setting(n) for n, _, _, _ in SETTINGS}, {
             "screenPercentage": 100.0, "outputMode": 0, "sendLights": True,
-            "lightIntensityScale": 1.0, "renderWarmup": 16, "engineWarmup": 0,
-            "motionBlur": True, "autoExposure": True, "exposureCompensation": 0.0, "fixedEv100": 1.0,
-            "bloom": True, "lensFlares": True, "vignette": True, "fog": True, "ambientOcclusion": True,
-            "filmGrain": True})
+            "lightIntensityScale": 1.0, "renderWarmup": 16, "engineWarmup": 0})
         self.assertEqual(cmds.ls(type="luvSettings"), [])
         self.assertEqual(m.level(), "")
 
@@ -81,34 +78,21 @@ class Model(unittest.TestCase):
             if option is None:
                 self.assertEqual(kind(cmds.getAttr(node + "." + name)), default, name)
 
-    def test_view_options_reach_the_request(self):
-        def fields():
-            text = cmds.liveUnrealViewport(status=True, verbose=True)
-            return dict(f.split("=", 1) for f in text.split() if "=" in f)
-
-        m = self.model
-        self.assertEqual(fields()["viewFlags"], "0")  # the level's own look
-        m.set_setting("motionBlur", False)  # kViewNoMotionBlur
-        m.set_setting("autoExposure", False)  # kViewFixedExposure
-        m.set_setting("fog", False)  # kViewNoFog
-        m.set_setting("fixedEv100", 12.5)
-        m.set_setting("exposureCompensation", -1.5)
-        f = fields()
-        self.assertEqual(int(f["viewFlags"]), 1 | 2 | 32)
-        self.assertEqual(float(f["fixedEv100"]), 12.5)
-        self.assertEqual(float(f["exposureCompensation"]), -1.5)
-        self.assertNotIn("shutterFromCamera", f)  # UE's motion blur amount is the level's
-
-    def test_reset_view_restores_the_level_look(self):
-        m = self.model
-        for name in ("motionBlur", "bloom", "autoExposure"):
-            m.set_setting(name, False)
-        m.set_setting("exposureCompensation", 2.0)
-        m.set_setting("screenPercentage", 50)
-        m.reset_view()
-        self.assertTrue(all(m.setting(n) for n in ("motionBlur", "bloom", "autoExposure")))
-        self.assertEqual(m.setting("exposureCompensation"), 0.0)
-        self.assertEqual(m.setting("screenPercentage"), 50.0)  # not a view option
+    def test_saved_view_options_are_ignored(self):
+        # A scene saved when the panel turned UE effects off still sets these
+        # attributes; they load without errors and change nothing UE gets.
+        node = cmds.liveUnrealViewport(settingsNode=True)
+        for name in ("motionBlur", "autoExposure", "bloom", "lensFlares", "vignette", "fog", "ambientOcclusion",
+                     "filmGrain", "shutterFromCamera"):
+            cmds.setAttr(node + "." + name, not cmds.getAttr(node + "." + name))
+            self.assertTrue(cmds.attributeQuery(name, node=node, hidden=True), name)
+        cmds.setAttr(node + ".fixedEv100", 12.5)
+        cmds.setAttr(node + ".exposureCompensation", -1.5)
+        text = cmds.liveUnrealViewport(status=True, verbose=True)
+        fields = dict(f.split("=", 1) for f in text.split() if "=" in f)
+        for name in ("viewFlags", "fixedEv100", "exposureCompensation", "shutterFromCamera"):
+            self.assertNotIn(name, fields)
+        self.assertNotIn("motionBlur", [n for n, _, _, _ in SETTINGS])
 
     def test_not_live_without_connection(self):
         m = self.model

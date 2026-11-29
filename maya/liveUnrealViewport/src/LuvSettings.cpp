@@ -40,21 +40,6 @@ LuvSettings LuvSettings::load() {
     s.sendLights = MPlug(node, LuvSettingsNode::aSendLights).asBool();
     s.lightIntensityScale = std::max(0.0f, MPlug(node, LuvSettingsNode::aLightIntensityScale).asFloat());
     s.outputMode = uint32_t(MPlug(node, LuvSettingsNode::aOutputMode).asShort());
-    // Each "on" attribute, with the flag that turns its effect off.
-    const std::pair<const MObject*, uint32_t> effects[] = {
-        {&LuvSettingsNode::aMotionBlur, protocol::kViewNoMotionBlur},
-        {&LuvSettingsNode::aAutoExposure, protocol::kViewFixedExposure},
-        {&LuvSettingsNode::aBloom, protocol::kViewNoBloom},
-        {&LuvSettingsNode::aLensFlares, protocol::kViewNoLensFlares},
-        {&LuvSettingsNode::aVignette, protocol::kViewNoVignette},
-        {&LuvSettingsNode::aFog, protocol::kViewNoFog},
-        {&LuvSettingsNode::aAmbientOcclusion, protocol::kViewNoAmbientOcclusion},
-        {&LuvSettingsNode::aFilmGrain, protocol::kViewNoFilmGrain},
-    };
-    for (const auto& [attribute, flag] : effects)
-        if (!MPlug(node, *attribute).asBool()) s.viewFlags |= flag;
-    s.exposureCompensation = MPlug(node, LuvSettingsNode::aExposureCompensation).asFloat();
-    s.fixedEv100 = MPlug(node, LuvSettingsNode::aFixedEv100).asFloat();
     return s;
 }
 

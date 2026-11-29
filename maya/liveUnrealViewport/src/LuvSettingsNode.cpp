@@ -57,21 +57,28 @@ MStatus LuvSettingsNode::initialize() {
     e.addField("Unlit", short(protocol::OutputMode::Unlit));
     e.addField("Normal", short(protocol::OutputMode::Normal));
     e.addField("Depth", short(protocol::OutputMode::Depth));
+    // Unused, kept for saved scenes (see header).
     aMotionBlur = n.create("motionBlur", "mbl", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aAutoExposure = n.create("autoExposure", "aex", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aExposureCompensation = n.create("exposureCompensation", "exc", MFnNumericData::kFloat, 0.0);
-    n.setSoftMin(-5.0);
-    n.setSoftMax(5.0);
-    aFixedEv100 = n.create("fixedEv100", "fev", MFnNumericData::kFloat, 1.0);  // as UE's editor viewport
-    n.setSoftMin(-2.0);
-    n.setSoftMax(16.0);
+    n.setHidden(true);
+    aFixedEv100 = n.create("fixedEv100", "fev", MFnNumericData::kFloat, 1.0);
+    n.setHidden(true);
     aBloom = n.create("bloom", "blm", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aLensFlares = n.create("lensFlares", "lfl", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aVignette = n.create("vignette", "vgn", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aFog = n.create("fog", "fog", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aAmbientOcclusion = n.create("ambientOcclusion", "aoc", MFnNumericData::kBoolean, 1);
+    n.setHidden(true);
     aFilmGrain = n.create("filmGrain", "fgr", MFnNumericData::kBoolean, 1);
-    aShutterFromCamera = n.create("shutterFromCamera", "sfc", MFnNumericData::kBoolean, 0);  // unused, see header
+    n.setHidden(true);
+    aShutterFromCamera = n.create("shutterFromCamera", "sfc", MFnNumericData::kBoolean, 0);
     n.setHidden(true);
     for (const MObject& a : {aLevelPath, aScreenPercentage, aRenderWarmup, aEngineWarmup, aSendLights,
                              aLightIntensityScale, aOutputMode, aMotionBlur, aAutoExposure, aExposureCompensation,

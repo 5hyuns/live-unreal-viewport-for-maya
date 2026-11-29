@@ -39,9 +39,10 @@ using u64 = std::uint64_t;
 // moves through a stand-in node). 2.9: Maya's scene save saves the level
 // actors Maya moved in UE. 2.10: no camera properties: UE takes depth of
 // field and motion blur from its level; Maya's camera gives the view's
-// position, rotation and projection only.
+// position, rotation and projection only. 2.11: no view options: UE renders
+// with its level's own effects and exposure.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 10;
+inline constexpr u16 kVersionMinor = 11;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -257,19 +258,6 @@ enum RenderFlags : u32 {
     kRenderCameraCut = 1u << 1,  // drop temporal history (first playblast frame, camera switch)
 };
 
-// Departures from the level's own look, for working in the view. A set bit
-// turns the effect off, so older senders (0) keep the level's settings.
-enum ViewFlags : u32 {
-    kViewNoMotionBlur = 1u << 0,
-    kViewFixedExposure = 1u << 1,  // no auto exposure: fixedEv100 instead
-    kViewNoBloom = 1u << 2,
-    kViewNoLensFlares = 1u << 3,
-    kViewNoVignette = 1u << 4,
-    kViewNoFog = 1u << 5,  // height and volumetric fog
-    kViewNoAmbientOcclusion = 1u << 6,
-    kViewNoFilmGrain = 1u << 7,
-};
-
 struct RenderSettingsRecord {
     static constexpr RecordType kType = RecordType::RenderSettings;
     RecordHeader header;
@@ -279,10 +267,9 @@ struct RenderSettingsRecord {
     u32 flags;        // RenderFlags
     // 1.1
     u32 engineWarmupCount;  // world ticks at the first playblast frame before it is rendered
-    // 2.1 (padding before): ViewFlags. 0 renders as the level's own settings.
-    u32 viewFlags;
-    float exposureCompensation;  // EV added to the auto exposure bias
-    float fixedEv100;            // exposure with kViewFixedExposure
+    // 2.1-2.10 view options (effects turned off, exposure). Senders write 0;
+    // UE renders with the level's own effects and exposure.
+    u32 unused[3];
 };
 static_assert(sizeof(RenderSettingsRecord) == 40);
 inline constexpr u32 kRenderSettingsSize10 = 24;  // protocol 1.0 record, without engineWarmupCount

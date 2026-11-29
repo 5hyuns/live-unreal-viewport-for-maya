@@ -672,23 +672,6 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	return Order;
 }
 
-// Turns off the effects Maya asked to leave out of the view.
-static void ApplyViewOptions(uint32 Flags, FEngineShowFlags& ShowFlags)
-{
-	using namespace luv::protocol;
-	if (Flags & kViewNoMotionBlur) ShowFlags.SetMotionBlur(false);
-	if (Flags & kViewNoBloom) ShowFlags.SetBloom(false);
-	if (Flags & kViewNoLensFlares) ShowFlags.SetLensFlares(false);
-	if (Flags & kViewNoVignette) ShowFlags.SetVignette(false);
-	if (Flags & kViewNoFog)
-	{
-		ShowFlags.SetFog(false);
-		ShowFlags.SetVolumetricFog(false);
-	}
-	if (Flags & kViewNoAmbientOcclusion) ShowFlags.SetAmbientOcclusion(false);
-	if (Flags & kViewNoFilmGrain) ShowFlags.SetGrain(false);
-}
-
 void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* TargetResource,
 	const FLuvViewRequest& Request, bool bCameraCut, float AdaptSeconds)
 {
@@ -702,7 +685,6 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 															 : VMI_Lit;
 	ApplyViewMode(ViewMode, true, ShowFlags);
 	EngineShowFlagOverride(ESFIM_Game, ViewMode, ShowFlags, false);  // as a level viewport does
-	ApplyViewOptions(Request.ViewFlags, ShowFlags);
 	const FGameTime WorldTime = World->GetTime();
 	const FGameTime Time = AdaptSeconds < 0.0f ? WorldTime
 		: FGameTime::CreateDilated(WorldTime.GetRealTimeSeconds(), AdaptSeconds, WorldTime.GetWorldTimeSeconds(), AdaptSeconds);
@@ -721,12 +703,6 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 	const float Fraction = FMath::Clamp(Request.ScreenPercentage / 100.0f,
 		ISceneViewFamilyScreenPercentage::kMinResolutionFraction, ISceneViewFamilyScreenPercentage::kMaxResolutionFraction);
 	Family.SetScreenPercentageInterface(new FLegacyScreenPercentageDriver(Family, Fraction));
-	if (Request.ViewFlags & luv::protocol::kViewFixedExposure)
-	{
-		// As the editor viewport's fixed exposure.
-		Family.ExposureSettings.bFixed = true;
-		Family.ExposureSettings.FixedEV100 = Request.FixedEV100;
-	}
 
 	FSceneViewInitOptions Options;
 	Options.ViewFamily = &Family;
@@ -746,7 +722,6 @@ void FLuvFrameRenderer::RenderPass(UWorld* World, FTextureRenderTargetResource* 
 	}
 	Family.Views.Add(View);
 	View->StartFinalPostprocessSettings(Pose.Location);
-	View->FinalPostProcessSettings.AutoExposureBias += Request.ExposureCompensation;
 	View->EndFinalPostprocessSettings(Options);
 	for (const FSceneViewExtensionRef& Extension : Family.ViewExtensions)
 	{

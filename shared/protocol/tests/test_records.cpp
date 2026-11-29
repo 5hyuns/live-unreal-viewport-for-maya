@@ -260,7 +260,7 @@ TEST_CASE("records: a 1.0 RenderSettings record reads with engineWarmupCount 0")
 }
 
 TEST_CASE("records: a 2.0 RenderSettings record reads with the level's own look") {
-    // The 1.1-2.0 layout: 32 bytes, padding where 2.1 has viewFlags.
+    // The 1.1-2.0 layout: 32 bytes, padding where 2.1-2.10 had view options.
     std::vector<std::byte> block(32);
     RecordHeader h{u16(RecordType::RenderSettings), 0, 32};
     std::memcpy(block.data(), &h, sizeof h);
@@ -273,9 +273,9 @@ TEST_CASE("records: a 2.0 RenderSettings record reads with the level's own look"
     RenderSettingsRecord s;
     REQUIRE(readRenderSettings(rv, s));
     CHECK(s.screenPercentage == 80.0f);
-    CHECK(s.viewFlags == 0);
-    CHECK(s.exposureCompensation == 0.0f);
-    CHECK(s.fixedEv100 == 0.0f);
+    CHECK(s.unused[0] == 0);
+    CHECK(s.unused[1] == 0);
+    CHECK(s.unused[2] == 0);
 }
 
 TEST_CASE("records: an unknown record type is skipped") {

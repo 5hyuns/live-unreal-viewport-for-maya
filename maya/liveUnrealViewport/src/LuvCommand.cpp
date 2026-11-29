@@ -130,17 +130,12 @@ MString settingsString() {
     return MString("renderWarmup=") + int(s.renderWarmup) + " engineWarmup=" + int(s.engineWarmup);
 }
 
-// "screenPercentage=P outputMode=M sendLights=0|1 viewFlags=F
-// exposureCompensation=E fixedEv100=V level=<path or ->"
-// (viewFlags: protocol::ViewFlags, the effects turned off).
+// "screenPercentage=P outputMode=M sendLights=0|1 level=<path or ->"
 MString sceneSettingsString() {
     const LuvSettings s = LuvSettings::load();
-    char text[224];
-    std::snprintf(text, sizeof text,
-                  "screenPercentage=%g outputMode=%u sendLights=%d viewFlags=%u exposureCompensation=%g fixedEv100=%g "
-                  "level=",
-                  s.screenPercentage, s.outputMode, s.sendLights ? 1 : 0, s.viewFlags, s.exposureCompensation,
-                  s.fixedEv100);
+    char text[96];
+    std::snprintf(text, sizeof text, "screenPercentage=%g outputMode=%u sendLights=%d level=", s.screenPercentage,
+                  s.outputMode, s.sendLights ? 1 : 0);
     return MString(text) + (s.levelPath.empty() ? "-" : s.levelPath.c_str());
 }
 

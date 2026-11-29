@@ -5,12 +5,11 @@
 //
 // Attributes: levelPath (UE level to open), screenPercentage, renderWarmup,
 // engineWarmup, sendLights, lightIntensityScale, outputMode (Lit, Unlit,
-// Normal, Depth), and the view options UE renders with: motionBlur,
-// autoExposure, exposureCompensation (EV, with auto exposure), fixedEv100
-// (without), bloom, lensFlares, vignette, fog, ambientOcclusion, filmGrain
-// (all on by default: the level's own look). shutterFromCamera is hidden and
-// read by nothing: it stays so scenes saved when it set UE's motion blur
-// amount still open without errors.
+// Normal, Depth). UE renders with its level's own effects and exposure, so
+// motionBlur, autoExposure, exposureCompensation, fixedEv100, bloom,
+// lensFlares, vignette, fog, ambientOcclusion, filmGrain and
+// shutterFromCamera are hidden and read by nothing: they stay so scenes saved
+// when they changed UE's image still open without errors.
 #pragma once
 
 #include <maya/MObject.h>

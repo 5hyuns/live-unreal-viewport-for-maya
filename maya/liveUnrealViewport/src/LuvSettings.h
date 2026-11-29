@@ -29,11 +29,6 @@ struct LuvSettings {
     uint32_t outputMode = 0;  // protocol::OutputMode
     bool sendLights = true;
     std::string levelPath;    // UE level to open, empty = whatever is open
-    // View options UE renders with (protocol::ViewFlags: a set bit turns an
-    // effect of the level off), and the exposure values they use.
-    uint32_t viewFlags = 0;
-    float exposureCompensation = 0.0f;  // EV, with auto exposure
-    float fixedEv100 = 1.0f;            // without (UE's editor viewport default)
 
     static LuvSettings load();
     static void saveRenderWarmup(uint32_t value);

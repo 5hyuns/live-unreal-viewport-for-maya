@@ -26,30 +26,7 @@ SETTINGS = (
     ("lightIntensityScale", float, 1.0, "luvLightIntensityScale"),
     ("renderWarmup", int, 16, "luvRenderWarmup"),
     ("engineWarmup", int, 0, "luvEngineWarmup"),
-    # How UE renders the view (on: as the level's own settings).
-    ("motionBlur", bool, True, None),
-    ("autoExposure", bool, True, None),
-    ("exposureCompensation", float, 0.0, None),
-    ("fixedEv100", float, 1.0, None),
-    ("bloom", bool, True, None),
-    ("lensFlares", bool, True, None),
-    ("vignette", bool, True, None),
-    ("fog", bool, True, None),
-    ("ambientOcclusion", bool, True, None),
-    ("filmGrain", bool, True, None),
 )
-
-# The effect switches of the Unreal View section: attribute, label.
-EFFECTS = (
-    ("motionBlur", "Motion blur"),
-    ("bloom", "Bloom"),
-    ("lensFlares", "Lens flares"),
-    ("vignette", "Vignette"),
-    ("fog", "Fog"),
-    ("ambientOcclusion", "Ambient occlusion"),
-    ("filmGrain", "Film grain"),
-)
-VIEW_SETTINGS = [n for n, _ in EFFECTS] + ["autoExposure", "exposureCompensation", "fixedEv100"]
 
 
 def _settings_node():
@@ -180,12 +157,6 @@ class LiveModel(object):
         cmds.setAttr(node + "." + name, kind(value))
         return node
 
-    def reset_view(self):
-        """Puts the Unreal View options back to the level's own look."""
-        for name, kind, default, _ in SETTINGS:
-            if name in VIEW_SETTINGS and self.setting(name) != default:
-                self.set_setting(name, default)
-
     def level(self):
         node = _settings_node()
         return (cmds.getAttr(node + ".levelPath") or "") if node else ""
@@ -297,9 +268,6 @@ QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { background: #232323; border: 1p
     border-radius: 4px; padding: 3px 6px; color: #e0e0e0; min-height: 20px; }
 QComboBox:disabled { color: #7a7a7a; }
 QCheckBox { color: #d0d0d0; spacing: 7px; }
-QSlider::groove:horizontal { height: 4px; background: #454545; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #2f7de1; border-radius: 2px; }
-QSlider::handle:horizontal { background: #e0e0e0; width: 12px; margin: -5px 0; border-radius: 6px; }
 """
 
 # The state shown at the top right: text and colors.
@@ -402,52 +370,6 @@ def _window_class():
             connection.form.addRow(self.live)
             connection.form.addRow(self.status)
 
-            # --- Unreal view: effects and exposure ---
-            view = Section("Unreal View")
-            self.effects = {}
-            grid = QtWidgets.QGridLayout()
-            grid.setHorizontalSpacing(18)
-            grid.setVerticalSpacing(6)
-            for i, (name, label) in enumerate(EFFECTS):
-                box = QtWidgets.QCheckBox(label)
-                box.toggled.connect(lambda on, n=name: self._set(n, on))
-                self.effects[name] = box
-                grid.addWidget(box, i // 2, i % 2)
-            view.form.addRow(grid)
-
-            self.auto_exposure = QtWidgets.QCheckBox("Auto exposure")
-            self.auto_exposure.setToolTip("On: follow the level's exposure, with Compensation on top. Off: use Fixed EV100")
-            self.auto_exposure.toggled.connect(self._auto_exposure)
-            view.form.addRow(self.auto_exposure)
-            self.compensation = QtWidgets.QDoubleSpinBox()
-            self.compensation.setToolTip("Exposure on top of the level's auto exposure, in EV")
-            self.compensation.setRange(-10.0, 10.0)
-            self.compensation.setSingleStep(0.5)
-            self.compensation.setSuffix(" EV")
-            self.compensation_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-            self.compensation_slider.setRange(-10, 10)  # half stops: -5 .. +5 EV
-            self.ev100 = QtWidgets.QDoubleSpinBox()
-            self.ev100.setToolTip("Fixed exposure while Auto exposure is off; a higher value is darker")
-            self.ev100.setRange(-10.0, 20.0)
-            self.ev100.setSingleStep(0.5)
-            self.ev100_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-            self.ev100_slider.setRange(-8, 32)  # half stops: -4 .. 16
-            self.compensation_row = self._slider_row(self.compensation, self.compensation_slider,
-                                                     "exposureCompensation")
-            self.ev100_row = self._slider_row(self.ev100, self.ev100_slider, "fixedEv100")
-            view.form.addRow("Compensation", self.compensation_row)
-            view.form.addRow("Fixed EV100", self.ev100_row)
-            self.compensation_label = view.form.labelForField(self.compensation_row)
-            self.ev100_label = view.form.labelForField(self.ev100_row)
-            reset = QtWidgets.QPushButton("As the level")
-            reset.setObjectName("luvFlat")
-            reset.setToolTip("Turn every effect back on and use the level's auto exposure and motion blur amount")
-            reset.clicked.connect(self._reset_view)
-            reset_row = QtWidgets.QHBoxLayout()
-            reset_row.addStretch(1)
-            reset_row.addWidget(reset)
-            view.form.addRow(reset_row)
-
             # --- render ---
             self.output = QtWidgets.QComboBox()
             self.output.setToolTip("What UE shows: the lit image, base color without lighting, normals or depth")
@@ -538,7 +460,7 @@ def _window_class():
             column = QtWidgets.QVBoxLayout(content)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(10)
-            for card in (connection, view, render, scene, self.not_sent_card):
+            for card in (connection, render, scene, self.not_sent_card):
                 column.addWidget(card)
             column.addWidget(note)
             column.addStretch(1)
@@ -562,30 +484,6 @@ def _window_class():
             self.timer = QtCore.QTimer(self)
             self.timer.setInterval(1000)
             self.timer.timeout.connect(self.update_state)
-
-        def _slider_row(self, spin, slider, name):
-            """A slider (half stops) and a spin box kept in step; both write `name`."""
-            def from_slider(v):
-                spin.blockSignals(True)
-                spin.setValue(v / 2.0)
-                spin.blockSignals(False)
-                self._set(name, v / 2.0)
-
-            def from_spin():
-                slider.blockSignals(True)
-                slider.setValue(int(round(spin.value() * 2.0)))
-                slider.blockSignals(False)
-                self._set(name, spin.value())
-
-            slider.valueChanged.connect(from_slider)
-            spin.editingFinished.connect(from_spin)
-            spin.setFixedWidth(84)
-            row = QtWidgets.QWidget()
-            box = QtWidgets.QHBoxLayout(row)
-            box.setContentsMargins(0, 0, 0, 0)
-            box.addWidget(slider, 1)
-            box.addWidget(spin)
-            return row
 
         def showEvent(self, event):
             if not self._jobs:
@@ -628,15 +526,6 @@ def _window_class():
                 self.viewport.setCurrentIndex(index)
 
             m = self.model
-            for name, box in self.effects.items():
-                box.setChecked(m.setting(name))
-            self.auto_exposure.setChecked(m.setting("autoExposure"))
-            for spin, slider, name in ((self.compensation, self.compensation_slider, "exposureCompensation"),
-                                       (self.ev100, self.ev100_slider, "fixedEv100")):
-                value = m.setting(name)
-                spin.setValue(value)
-                slider.setValue(int(round(value * 2.0)))
-            self._show_exposure(m.setting("autoExposure"))
             self.screen.setValue(int(round(m.setting("screenPercentage"))))
             self.output.setCurrentIndex(max(0, min(len(OUTPUT_MODES) - 1, m.setting("outputMode"))))
             self.lights.setChecked(m.setting("sendLights"))
@@ -693,12 +582,6 @@ def _window_class():
                 self.not_sent_list.addItem(item)
             self.not_sent_list.setVisible(bool(items))
 
-        def _show_exposure(self, auto):
-            for widget in (self.compensation_row, self.compensation_label):
-                widget.setVisible(auto)
-            for widget in (self.ev100_row, self.ev100_label):
-                widget.setVisible(not auto)
-
         # --- actions ---
         def toggle(self):
             try:
@@ -717,15 +600,6 @@ def _window_class():
                 return
             self.model.set_setting(name, value)
             cmds.refresh(force=True)
-
-        def _auto_exposure(self, on):
-            self._show_exposure(on)
-            self._set("autoExposure", on)
-
-        def _reset_view(self):
-            self.model.reset_view()
-            cmds.refresh(force=True)
-            self.refresh()
 
         def _select_not_sent(self):
             chosen = self.not_sent_list.selectedItems() or [

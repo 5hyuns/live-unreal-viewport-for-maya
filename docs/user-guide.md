@@ -34,10 +34,9 @@ Start Maya: the **Live Unreal** menu appears in the main menu bar. The UE plugin
 
 The viewport now shows UE's render from Maya's camera. **Stop Live** puts every viewport that shows UE back to Viewport 2.0 and disconnects. While live, the editor and viewport choices are locked; the badge at the top reads LIVE, CONNECTED or OFFLINE, and the line under the button tells the connected project and UE's frame rate while UE renders.
 
-Below the button the panel has three folding sections of scene settings, **Unreal View** (open), **Render** and **Scene** (folded) (§9; the first change makes the scene's `luvSettings` node, starting from the values in use until then), and a fourth, **Not in Unreal**, listing what UE does not get (§3):
+Below the button the panel has two folding sections of scene settings, **Render** and **Scene** (§9; the first change makes the scene's `luvSettings` node, starting from the values in use until then), and a third, **Not in Unreal**, listing what UE does not get (§3):
 
-- **Unreal View:** how UE renders the view while you work. Each effect of the level can be turned off: *Motion blur*, *Bloom*, *Lens flares*, *Vignette*, *Fog* (height and volumetric fog), *Ambient occlusion*, *Film grain*. *Auto exposure* on follows the level's exposure, with *Compensation* in EV on top; off uses a fixed exposure, *Fixed EV100* (as UE's own viewport, 1 by default; a higher value is darker). *As the level* turns every effect and *Auto exposure* back on, and sets *Compensation* to 0 and *Fixed EV100* to 1. The options apply to playblasts too.
-- **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks.
+- **Render:** output (Lit, Unlit, Normal, Depth), screen percentage, warm-up passes, playblast start ticks. Effects (motion blur, bloom, fog …) and exposure are the level's: change them in UE, in the level and its post process volumes.
 - **Scene:** *Send Maya lights to UE*, *Light intensity*, the *UE level* with *Open* (empty: the level open in UE), or *Pick in UE* to choose it in UE's asset picker (it opens right away), and *Save UE level with Maya scene* (saving the Maya scene also saves, in UE, the level actors moved from Maya; §8).
 
 The *Live Unreal* menu holds the *Live Panel*, the tools the panel does not cover (§5–§8) and *Help*, which opens this guide. The same steps from a script: `liveUnrealViewport -connect`, then set a panel's renderer: `modelEditor -e -rendererOverrideName liveUnrealViewportOverride <panel>`.
@@ -61,7 +60,7 @@ While connected, the UE editor keeps running at full speed in the background (it
 - **Selection:** a selected mesh shows Maya's wireframe over the UE image.
 - **Motion blur:** UE blurs both meshes that move with their transforms and meshes whose shape changes (skinned characters, blend shapes, any deformer). A mesh counts as deforming from the first frame its vertices change on their own; it is then drawn with per-vertex velocities until its topology changes.
 - **After a move:** while the camera or the scene moves, UE's motion blur and temporal anti-aliasing smear the image as in UE's own viewport. When it stops, Maya asks UE once more for the still view with `renderWarmup` extra passes (§4), so the image settles sharp within a fraction of a second. A still viewport then asks UE for nothing new; a redraw at least a second later fetches what changed on the UE side only (its sky, particles, edits in the editor).
-- **Brightness:** the UE image is encoded for the display as UE's own viewport is, and its auto exposure adapts with the time that passes while you work, so the still view matches the editor viewport from the same camera. Effects and exposure can be changed in the Live Panel (§2).
+- **Brightness:** the UE image is encoded for the display as UE's own viewport is, and its auto exposure adapts with the time that passes while you work, so the still view matches the editor viewport from the same camera. Effects and exposure are the level's; change them in UE.
 - **Speed:** while you move the camera or edit, the UE image trails Maya by about one UE frame. While Maya plays back, see *Playback in UE*. When Maya runs faster than UE can render (free-running playback of a heavy scene), UE shows fewer distinct frames than Maya draws (on OpenGL Core see §12).
 - **Cached playback:** while connected, Maya fills its playback cache only while it plays (cache fill mode `syncOnly`), not in the background: the first playback after a change fills the cache, the next ones play from it. Your own fill mode comes back when you disconnect or quit Maya.
 - **Playback in UE:** while Maya plays back, every Maya frame gets its own UE frame, shown two frames after Maya's time. While the Unreal Editor is in the background, its own level viewports pause until Maya stops or the editor is brought to the front (`luv.PauseLevelViewportsDuringPlayback`).
@@ -98,7 +97,7 @@ Each Maya shading group can point at a UE material asset, with parameter values 
 
 - **Level:** `liveUnrealViewport -loadLevel /Game/Maps/MyLevel` asks UE to open that level and stores it on the scene settings node, so the scene opens the same level when it connects again.
 - **UE's asset picker from a script:** `liveUnrealViewport -pickAsset level|texture|engineActor -pickCallback "import mymodule; mymodule.picked"` opens UE's asset picker for that kind of asset (over Maya) and returns a pick id; when you choose an asset, the callable is called with its object path. Closing the picker calls nothing.
-- **What the camera gives UE:** its position and rotation and its field of view; the image's aspect is the Maya panel's. Film offset, overscan, film fit and the clipping planes go with it so that UE's image lines up pixel for pixel with what Maya draws on top. Rendering stays UE's: depth of field, motion blur and exposure come from the level and its post process volumes; Maya's *Depth of Field*, *F Stop*, *Focus Distance* and *Shutter Angle* do not change the UE image. Turn an effect off for work in the Live Panel (§2).
+- **What the camera gives UE:** its position and rotation and its field of view; the image's aspect is the Maya panel's. Film offset, overscan, film fit and the clipping planes go with it so that UE's image lines up pixel for pixel with what Maya draws on top. Rendering stays UE's: depth of field, motion blur and exposure come from the level and its post process volumes; Maya's *Depth of Field*, *F Stop*, *Focus Distance* and *Shutter Angle* do not change the UE image. To work without an effect, turn it off in the level in UE.
 - **Camera:** *Pull UE Camera to This Panel's Camera* (`-pullCamera <camera>`) copies the view of UE's active level viewport onto the Maya camera: position and rotation, and the field of view as the focal length for the camera's film back.
 - **Full resend:** `liveUnrealViewport -fullSync` sends the whole scene again (normally done on connect and when a scene is opened).
 
@@ -133,10 +132,8 @@ The Live Panel's sections (§2) edit the scene's `luvSettings` node; `liveUnreal
 | `sendLights` | on | Send Maya lights |
 | `lightIntensityScale` | 1.0 | Factor on sent light intensities |
 | `outputMode` | Lit | Lit, Unlit, world Normal or scene Depth |
-| `motionBlur`, `bloom`, `lensFlares`, `vignette`, `fog`, `ambientOcclusion`, `filmGrain` | on | The level's effect; off leaves it out of the UE view |
-| `autoExposure` | on | The level's auto exposure; off uses `fixedEv100` |
-| `exposureCompensation` | 0 | EV added to the auto exposure |
-| `fixedEv100` | 1 | Exposure without auto exposure (higher is darker) |
+
+A scene saved by an older version may carry effect, exposure or shutter values on this node; it opens without errors and UE ignores them.
 
 ## 10. UE console variables
 
@@ -159,7 +156,7 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 
 - **"No Unreal Editor is running" / "the Live Unreal Viewport plugin is not loaded in it":** start UE 5.4 with the project, or enable the plugin in *Edit > Plugins* and restart the editor, then press *Start Live* again.
 - **"a Live Unreal Viewport plugin of another version":** the Maya and UE parts come from different packages. Run the installer again; a project with its own copy in `Plugins/` uses that copy, so remove or update it.
-- The message names both protocol numbers (for example *protocol 1, this Maya plug-in uses 2*). UE's Output Log shows the plugin's version when it loads: *Live Unreal Viewport loaded (protocol 2.10)*.
+- The message names both protocol numbers (for example *protocol 1, this Maya plug-in uses 2*). UE's Output Log shows the plugin's version when it loads: *Live Unreal Viewport loaded (protocol 2.11)*.
 - **"the UE plug-in of this editor does not save levels for Maya":** the UE plugin is older than the Maya plug-in. Save the level in UE, or run the installer again.
 - **"UE not connected"** in the viewport (badge OFFLINE): the editor was closed or ended. Start it again and press *Start Live*.
 - **"shared GPU textures are off for this connection":** the GPU path could not be used, so images come through memory (slower, as on OpenGL Core). Reconnect to try the GPU path again.

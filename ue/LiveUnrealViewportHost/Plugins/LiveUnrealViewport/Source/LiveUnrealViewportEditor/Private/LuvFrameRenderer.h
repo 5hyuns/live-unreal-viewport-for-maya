@@ -48,11 +48,6 @@ struct FLuvViewRequest
 	// world normals, scene depth).
 	float ScreenPercentage = 100.0f;
 	uint32 OutputMode = 0;
-	// View options (protocol ViewFlags: a set bit turns an effect of the
-	// level off) and the exposure they use.
-	uint32 ViewFlags = 0;
-	float ExposureCompensation = 0.0f;  // EV added to the auto exposure bias
-	float FixedEV100 = 1.0f;            // with kViewFixedExposure
 	// Game-thread time spent applying the requests this frame shows (ms).
 	double ApplyMs = 0.0;
 };

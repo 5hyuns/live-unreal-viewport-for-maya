@@ -641,9 +641,6 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 			View.WarmupPasses = Settings.warmupCount;
 			View.ScreenPercentage = Settings.screenPercentage > 0.0f ? Settings.screenPercentage : 100.0f;
 			View.OutputMode = Settings.outputMode <= uint32(OutputMode::Depth) ? Settings.outputMode : 0;
-			View.ViewFlags = Settings.viewFlags;
-			View.ExposureCompensation = FMath::IsFinite(Settings.exposureCompensation) ? Settings.exposureCompensation : 0.0f;
-			View.FixedEV100 = FMath::IsFinite(Settings.fixedEv100) ? Settings.fixedEv100 : 1.0f;
 			EngineWarmup = Settings.engineWarmupCount;
 			bCameraCutFlag = (Settings.flags & kRenderCameraCut) != 0;
 		}
