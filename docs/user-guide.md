@@ -161,7 +161,7 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 - **"UE not connected"** in the viewport (badge OFFLINE): the editor was closed or ended. Start it again and press *Start Live*.
 - **"shared GPU textures are off for this connection":** the GPU path could not be used, so images come through memory (slower, as on OpenGL Core). Reconnect to try the GPU path again.
 - **"That Unreal Editor is not running or another Maya session is connected to it":** the editor named with `-editor` has gone or is in use; pick another.
-- **"Several Unreal Editors are running":** more than one editor is free; pick one in the dialog, or use `-editor`. **"Another Maya session is already connected to that Unreal Editor":** each editor serves one Maya; disconnect the other Maya or connect to another editor.
+- **"Several Unreal Editors are running":** more than one editor is free; pick one in the dialog, or use `-editor`. **"Another Maya session is already connected to that Unreal Editor"** (or *"Maya 2026 is already connected …"*, naming the program that holds the editor when it names itself, such as another Live Unreal Viewport client): each editor serves one client; disconnect the other one or connect to another editor.
 - **"waiting for the first UE frame":** UE is still loading the level or compiling shaders (the first connection in a session can take a while).
 - **UE busy (shader compiling, level loading):** the panel keeps the last image until UE answers.
 - **"UE not responding: playblast frames show the last UE image":** UE stalled for more than 2 s during a playblast; the movie used the last UE image for those frames. The warning clears when UE answers again.

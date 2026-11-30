@@ -122,6 +122,25 @@ class Connection(unittest.TestCase):
         # The lock is released, so connecting again works.
         self.assertTrue(self.connect_with_retry())
 
+    def test_editor_in_use_names_the_other_client(self):
+        self.start_fake_ue()
+        fake_maya = os.path.join(os.path.dirname(FAKE_UE), "fake-maya.exe")
+        other = subprocess.Popen([fake_maya, "--suffix", os.environ["LUV_IPC_SUFFIX"], "--mode", "interactive",
+                                  "--frames", "100000", "--client-name", "Blender", "--client-version", "5.3.0"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            # The other client holds the editor once the editor list shows it in use.
+            def in_use():
+                rows = cmds.liveUnrealViewport(listEditors=True) or []
+                return any(r.split("	")[3] != "0" for r in rows)
+            self.assertTrue(wait_until(in_use, 10.0))
+            self.assertEqual(cmds.liveUnrealViewport(connect=True), "disconnected")
+            self.assertIn("Blender 5.3.0 is already connected to that Unreal Editor",
+                          cmds.liveUnrealViewport(lastError=True))
+        finally:
+            other.kill()
+            other.wait()
+
     def test_server_exit_is_noticed_within_one_second(self):
         self.start_fake_ue()
         self.assertTrue(self.connect_with_retry())

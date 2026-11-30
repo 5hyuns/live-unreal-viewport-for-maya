@@ -71,6 +71,8 @@ constexpr int kExitOk = 0, kExitNoConnection = 1, kExitDisconnected = 2, kExitBa
 
 struct Options {
     std::wstring suffix;
+    std::string clientName;     // --client-name: how UE shows this client (empty: as Maya)
+    std::string clientVersion;  // --client-version
     bool deterministic = true;
     u32 frames = 100;
     u32 width = 640, height = 360;
@@ -632,6 +634,8 @@ int wmain(int argc, wchar_t** argv) {
     tools::Args args(argc, argv);
     Options o;
     o.suffix = args.str(L"--suffix");
+    o.clientName = tools::narrow(args.str(L"--client-name"));
+    o.clientVersion = tools::narrow(args.str(L"--client-version"));
     o.deterministic = args.str(L"--mode", L"deterministic") != L"interactive";
     o.frames = u32(args.num(L"--frames", 100));
     o.width = u32(args.num(L"--width", 640));
@@ -660,6 +664,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!o.outDir.empty()) CreateDirectoryA(o.outDir.c_str(), nullptr);
 
     ipc::ClientSession client;
+    client.setClientInfo(o.clientName, o.clientVersion);
     auto deadline = Clock::now() + std::chrono::milliseconds(o.connectTimeoutMs);
     ipc::ConnectResult cr;
     while ((cr = client.connect(o.suffix)) != ipc::ConnectResult::Ok) {

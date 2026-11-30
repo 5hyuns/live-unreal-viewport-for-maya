@@ -65,6 +65,25 @@ std::string noEditorReason(const std::wstring& suffix) {
            "then press Start Live again.";
 }
 
+// Who holds the editor with this process id (0: the only editor listed), as
+// the client named itself ("Blender 5.3.0"); empty when it gave no name or
+// the editor is not found.
+std::string holderName(const std::vector<ipc::ServerInfo>& servers, uint32_t uePid) {
+    for (const ipc::ServerInfo& s : servers) {
+        if ((s.pid == uePid || (uePid == 0 && servers.size() == 1)) && s.mayaPid != 0 && !s.clientName.empty()) {
+            return ipc::clientDisplayName(s.clientName, s.clientVersion);
+        }
+    }
+    return {};
+}
+
+std::string alreadyAttachedText(const std::vector<ipc::ServerInfo>& servers, uint32_t uePid) {
+    const std::string holder = holderName(servers, uePid);
+    if (holder.empty()) return describe(ipc::ConnectResult::AlreadyAttached);
+    return holder + " is already connected to that Unreal Editor; choose another editor, or disconnect " + holder +
+           " first.";
+}
+
 }  // namespace
 
 
@@ -88,7 +107,10 @@ std::string LuvConnection::connect(uint32_t uePid) {
         if (uePid == 0 || client_->serverPid() == uePid) return {};
         // Switching editors: keep the current one unless the other is free.
         bool free = false;
-        for (const ipc::ServerInfo& s : editors()) free |= s.pid == uePid && s.mayaPid == 0;
+        const std::vector<ipc::ServerInfo> servers = editors();
+        for (const ipc::ServerInfo& s : servers) free |= s.pid == uePid && s.mayaPid == 0;
+        const std::string holder = holderName(servers, uePid);
+        if (!free && !holder.empty()) return alreadyAttachedText(servers, uePid);
         if (!free) return "That Unreal Editor is not running or another Maya session is connected to it; choose another editor, or disconnect the other Maya first.";
     }
     disconnect();  // clears a session whose UE went away, or leaves for another editor
@@ -107,6 +129,7 @@ std::string LuvConnection::connect(uint32_t uePid) {
         return text;
     }
     if (r == ipc::ConnectResult::NoServer && ipc::listServers(suffix).empty()) return noEditorReason(suffix);
+    if (r == ipc::ConnectResult::AlreadyAttached) return alreadyAttachedText(ipc::listServers(suffix), uePid);
     if (r != ipc::ConnectResult::Ok) return describe(r);
 
     client_ = std::move(client);
