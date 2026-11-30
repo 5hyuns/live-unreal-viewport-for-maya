@@ -81,9 +81,9 @@ foreach ($p in $result.checks.PSObject.Properties) {
 }
 # Each editor saw Maya come (the second one also saw it leave).
 $logChecks = [ordered]@{
-  'second editor saw Maya connect' = (Select-String -Path $secondLog -Pattern 'Maya connected' -Quiet)
-  'second editor saw Maya leave'   = (Select-String -Path $secondLog -Pattern 'Maya disconnected' -Quiet)
-  'host editor saw Maya connect'   = (Select-String -Path $hostLog -Pattern 'Maya connected' -Quiet)
+  'second editor saw Maya connect' = (Select-String -Path $secondLog -Pattern 'Maya [0-9.]+ connected \(pid' -Quiet)
+  'second editor saw Maya leave'   = (Select-String -Path $secondLog -Pattern 'Maya [0-9.]+ disconnected \(pid' -Quiet)
+  'host editor saw Maya connect'   = (Select-String -Path $hostLog -Pattern 'Maya [0-9.]+ connected \(pid' -Quiet)
 }
 foreach ($k in $logChecks.Keys) { "{0,-5} {1}" -f $(if ($logChecks[$k]) { 'PASS' } else { $fail++; 'FAIL' }), $k }
 if ($result.error) { "error: $($result.error)"; $fail++ }
