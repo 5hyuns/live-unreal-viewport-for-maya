@@ -2,6 +2,7 @@
 
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
+#include "PostProcess/PostProcessInputs.h"
 #include "RHIGPUReadback.h"
 #include "RenderGraphUtils.h"
 #include "SceneRenderTargetParameters.h"
@@ -49,14 +50,13 @@ void FLuvDepthViewExtension::SetTextureTarget_RenderThread(FRHITexture* Texture,
 	PendingSize = Size;
 }
 
-void FLuvDepthViewExtension::PostRenderBasePassDeferred_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView,
-	const FRenderTargetBindingSlots& RenderTargets, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures)
+void FLuvDepthViewExtension::PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& InView, const FPostProcessingInputs& Inputs)
 {
-	if ((!PendingReadback && !PendingTexture) || PendingSize.X <= 0 || PendingSize.Y <= 0)
+	if ((!PendingReadback && !PendingTexture) || PendingSize.X <= 0 || PendingSize.Y <= 0 || !Inputs.SceneTextures)
 	{
 		return;
 	}
-	FRDGTextureRef SceneDepth = SceneTextures->GetParameters()->SceneDepthTexture;
+	FRDGTextureRef SceneDepth = Inputs.SceneTextures->GetParameters()->SceneDepthTexture;
 	if (!SceneDepth)
 	{
 		return;

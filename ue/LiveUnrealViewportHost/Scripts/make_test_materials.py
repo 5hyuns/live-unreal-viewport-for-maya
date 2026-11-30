@@ -11,6 +11,9 @@
   M_LuvTestGreen    unlit; Color (vector) -> emissive, default (0, 1, 0)
   M_LuvTestBlue     unlit; Color (vector) -> emissive, default (0, 0, 1)
   M_LuvTestUv1      unlit; emissive = (U, V, 0) of the mesh's second UV channel
+  M_LuvTestGlassDepth  translucent unlit; emissive (0, 0.5, 0), opacity 0.5,
+                       "Output Depth and Velocity" on
+  M_LuvTestGlass       the same with "Output Depth and Velocity" off
 
 Run inside the editor:
   UnrealEditor-Cmd <uproject> -nullrhi -unattended -ExecutePythonScript=<this file>
@@ -99,4 +102,22 @@ def make_uv1():
 
 
 make_uv1()
+
+
+def make_glass(name, output_depth):
+    path, m = new_material(name)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("output_translucent_velocity", output_depth)
+    color = edit.create_material_expression(m, unreal.MaterialExpressionConstant3Vector, -400, 0)
+    color.set_editor_property("constant", unreal.LinearColor(0.0, 0.5, 0.0, 1.0))
+    edit.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    opacity = edit.create_material_expression(m, unreal.MaterialExpressionConstant, -400, 150)
+    opacity.set_editor_property("r", 0.5)
+    edit.connect_material_property(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    save(path, m)
+
+
+make_glass("M_LuvTestGlassDepth", True)
+make_glass("M_LuvTestGlass", False)
 unreal.SystemLibrary.quit_editor()

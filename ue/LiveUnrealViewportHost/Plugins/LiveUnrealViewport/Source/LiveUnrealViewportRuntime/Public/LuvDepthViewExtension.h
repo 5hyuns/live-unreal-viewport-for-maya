@@ -1,6 +1,9 @@
-// Adds one pass after the base pass that writes linear view depth (cm) to an
-// R32F texture and queues it for CPU readback, or copies it into a given
-// texture (the shared GPU path).
+// Adds one pass right before post processing that writes linear view depth
+// (cm) to an R32F texture and queues it for CPU readback, or copies it into a
+// given texture (the shared GPU path). At that point the depth holds opaque
+// and masked surfaces and the translucent ones whose material has "Output
+// Depth and Velocity" on (where their opacity passes the material's opacity
+// mask clip value); other translucent surfaces leave no depth.
 //
 // The extension is never gathered for editor viewports. The frame renderer
 // adds it to its own view family only.
@@ -26,8 +29,7 @@ public:
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override {}
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override {}
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {}
-	virtual void PostRenderBasePassDeferred_RenderThread(FRDGBuilder& GraphBuilder, FSceneView& InView,
-		const FRenderTargetBindingSlots& RenderTargets, TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextures) override;
+	virtual void PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& InView, const FPostProcessingInputs& Inputs) override;
 
 protected:
 	virtual bool IsActiveThisFrame_Internal(const FSceneViewExtensionContext& Context) const override { return false; }
