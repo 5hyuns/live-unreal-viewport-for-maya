@@ -59,6 +59,10 @@ public:
 	// their nodes show the new file from the next request on.
 	void ReloadChangedCacheFiles();
 
+	// Slots whose UE material was missing take it once it exists (made,
+	// renamed or moved in UE since), and their meshes show it.
+	void ReloadMissingMaterials();
+
 	int32 NumNodes() const { return Nodes.Num(); }
 	USceneComponent* FindComponent(uint64 Id) const;
 	// The Maya name the node was last sent with (empty for an unknown id).

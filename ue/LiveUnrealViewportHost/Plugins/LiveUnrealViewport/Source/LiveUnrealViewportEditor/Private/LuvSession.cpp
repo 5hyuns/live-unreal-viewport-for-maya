@@ -916,7 +916,8 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 // Answers each Command(ListMaterials) with the material and material
 // instance assets under its folder (subfolders too), sorted by path, and
 // sends the last asked folder's list again when material assets changed and
-// the list differs from the one Maya has.
+// the list differs from the one Maya has. Such a change also gives the slots
+// whose material was missing the material that exists now.
 void FLuvSession::PostMaterialLists()
 {
 	if (!Status.bConnected)
@@ -933,6 +934,10 @@ void FLuvSession::PostMaterialLists()
 	FString Again;
 	if (Answers.Num() == 0 && MaterialListWatch.Due(FPlatformTime::Seconds(), Again))
 	{
+		if (Replica)
+		{
+			Replica->ReloadMissingMaterials();
+		}
 		FString Paths = FString::Join(LuvListMaterials(Again), TEXT("\n"));
 		if (Paths != MaterialListWatch.LastPaths())
 		{

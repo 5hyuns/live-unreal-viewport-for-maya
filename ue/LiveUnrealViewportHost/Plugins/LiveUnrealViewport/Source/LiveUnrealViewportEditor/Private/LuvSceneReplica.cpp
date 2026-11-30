@@ -677,6 +677,14 @@ bool FLuvSceneReplica::UpdateGpuCaches(LuvCoords::EMayaUp Up)
 	return bNewTopology;
 }
 
+void FLuvSceneReplica::ReloadMissingMaterials()
+{
+	if (Materials.ReloadMissing() > 0)
+	{
+		AssignMaterials();
+	}
+}
+
 void FLuvSceneReplica::ReloadChangedCacheFiles()
 {
 	for (TPair<FString, FCacheFile>& Pair : CacheFiles)

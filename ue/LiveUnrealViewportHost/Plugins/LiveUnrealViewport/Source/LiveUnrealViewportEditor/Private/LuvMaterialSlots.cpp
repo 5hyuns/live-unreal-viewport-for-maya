@@ -19,11 +19,21 @@ using luv::protocol::ParamKind;
 
 namespace
 {
-// Loads an asset without the engine's own warnings for a missing one.
+// Loads an asset without the engine's own warnings for a missing one. An asset
+// made in this editor session and not saved yet exists only in memory, so it is
+// looked up there before the package file on disk.
 UObject* LoadQuietly(const FString& Path)
 {
 	const FString PackageName = FPackageName::ObjectPathToPackageName(Path);
-	if (!FPackageName::IsValidLongPackageName(PackageName) || !FPackageName::DoesPackageExist(PackageName))
+	if (!FPackageName::IsValidLongPackageName(PackageName))
+	{
+		return nullptr;
+	}
+	if (UObject* InMemory = FindObject<UObject>(nullptr, *Path); IsValid(InMemory))
+	{
+		return InMemory;
+	}
+	if (!FPackageName::DoesPackageExist(PackageName))
 	{
 		return nullptr;
 	}
@@ -294,6 +304,27 @@ int32 FLuvMaterialSlots::ReloadChangedFiles()
 	for (uint64 SlotId : Again)
 	{
 		FSlot& Slot = Slots[SlotId];
+		const TArray<FLuvParam> Params = Slot.LastParams;
+		Apply(SlotId, Slot.Path, Params, Slot.LastBaseColor);
+	}
+	return Again.Num();
+}
+
+int32 FLuvMaterialSlots::ReloadMissing()
+{
+	TArray<uint64> Again;
+	for (const TPair<uint64, FSlot>& Pair : Slots)
+	{
+		const FSlot& Slot = Pair.Value;
+		if (Slot.bLoaded && Slot.bDefault && !Slot.Path.IsEmpty() && Cast<UMaterialInterface>(LoadQuietly(Slot.Path)))
+		{
+			Again.Add(Pair.Key);
+		}
+	}
+	for (uint64 SlotId : Again)
+	{
+		FSlot& Slot = Slots[SlotId];
+		Slot.bLoaded = false;
 		const TArray<FLuvParam> Params = Slot.LastParams;
 		Apply(SlotId, Slot.Path, Params, Slot.LastBaseColor);
 	}

@@ -113,6 +113,10 @@ public:
 	// were built. Returns how many slots were applied.
 	int32 ReloadChangedFiles();
 
+	// Applies again the slots whose material was missing (or not a material)
+	// and now is one. Returns how many slots were applied.
+	int32 ReloadMissing();
+
 	// Texture parameters may name an image file instead of a texture asset.
 	FLuvFileTextures& FileTextures() { return Files; }
 

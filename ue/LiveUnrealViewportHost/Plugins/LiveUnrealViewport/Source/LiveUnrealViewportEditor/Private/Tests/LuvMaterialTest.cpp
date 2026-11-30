@@ -9,6 +9,7 @@
 #include "HAL/PlatformTime.h"
 #include "ImageCore.h"
 #include "ImageUtils.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "LuvMaterialSlots.h"
 #include "Materials/Material.h"
@@ -196,6 +197,48 @@ bool FLuvMaterialMissingTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a texture is not a material"), Infos.Num() == 1 && Infos[0].Result == MaterialLoad::NotAMaterial);
 	TestEqual(TEXT("its error"), Slots.TakeProblems().Num(), 1);
 	TestEqual(TEXT("default material"), ParentName(Slots.Find(5)), FString(TEXT("M_LuvDefault")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLuvMaterialUnsavedTest, "LiveUnrealViewport.Material.Unsaved", LUV_TEST_FLAGS)
+bool FLuvMaterialUnsavedTest::RunTest(const FString&)
+{
+	const FString Name = TEXT("M_LuvUnsavedTest");
+	const FString Path = FString::Printf(TEXT("/Game/LuvTests/Unsaved/%s.%s"), *Name, *Name);
+
+	// A slot naming a material that does not exist yet shows the default material...
+	FLuvMaterialSlots Slots;
+	Slots.Apply(9, Path, {}, FLinearColor::Gray);
+	TestEqual(TEXT("missing at first"), ParentName(Slots.Find(9)), FString(TEXT("M_LuvDefault")));
+	TArray<FLuvMaterialInfo> Infos = Slots.TakeInfos();
+	TestTrue(TEXT("MaterialInfo NotFound at first"), Infos.Num() == 1 && Infos[0].Result == MaterialLoad::NotFound);
+	Slots.TakeProblems();
+	TestEqual(TEXT("nothing to reload while it is missing"), Slots.ReloadMissing(), 0);
+
+	// ...and takes it once it is made in UE, saved or not (no package file yet).
+	UPackage* Package = CreatePackage(*FPackageName::ObjectPathToPackageName(Path));
+	UMaterial* Material = NewObject<UMaterial>(Package, *Name, RF_Public | RF_Standalone);
+	TestEqual(TEXT("the material's path"), Material->GetPathName(), Path);
+	TestEqual(TEXT("the slot is applied again"), Slots.ReloadMissing(), 1);
+	TestEqual(TEXT("the made material is the slot's parent"), ParentName(Slots.Find(9)), Name);
+	Infos = Slots.TakeInfos();
+	TestTrue(TEXT("MaterialInfo Ok after the reload"), Infos.Num() == 1 && Infos[0].Result == MaterialLoad::Ok);
+	TestEqual(TEXT("and once only"), Slots.ReloadMissing(), 0);
+
+	// A new slot naming the unsaved material gets it right away.
+	Slots.Apply(7, Path, {}, FLinearColor::Gray);
+	TestEqual(TEXT("the unsaved material is the slot's parent"), ParentName(Slots.Find(7)), Name);
+	Infos = Slots.TakeInfos();
+	TestTrue(TEXT("MaterialInfo Ok"), Infos.Num() == 1 && Infos[0].Result == MaterialLoad::Ok);
+	TestEqual(TEXT("no problem for the slot"), Slots.TakeProblems().Num(), 0);
+
+	// Once deleted it is missing again.
+	Material->ClearFlags(RF_Public | RF_Standalone);
+	Material->MarkAsGarbage();
+	Slots.Apply(8, Path, {}, FLinearColor::Gray);
+	TestEqual(TEXT("a deleted material falls back to the default material"), ParentName(Slots.Find(8)), FString(TEXT("M_LuvDefault")));
+	Infos = Slots.TakeInfos();
+	TestTrue(TEXT("MaterialInfo NotFound"), Infos.Num() == 1 && Infos[0].Result == MaterialLoad::NotFound);
 	return true;
 }
 
