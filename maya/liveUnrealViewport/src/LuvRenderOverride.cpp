@@ -519,15 +519,16 @@ public:
         return mClearOperation;
     }
 
-    // Manipulators get their own pass (operations 7 and 8). Over the UE image
-    // polygon meshes are left out: UE draws the streamed ones, and operation 6
-    // draws the luvMayaOnly ones.
+    // Over the UE image manipulators get their own pass (operations 7 and 8)
+    // and polygon meshes are left out: UE draws the streamed ones, and
+    // operation 6 draws the luvMayaOnly ones. Without it this pass draws
+    // everything, as Viewport 2.0 does.
     MObjectTypeExclusions objectTypeExclusions() override { return MObjectTypeExclusions(exclusions()); }
     MUint64 getObjectTypeExclusions() override { return exclusions(); }
 
 private:
     MUint64 exclusions() const {
-        return MUint64(kExcludeManipulators) | (ueImageShown_ ? MUint64(kExcludeMeshes) : 0u);
+        return ueImageShown_ ? MUint64(kExcludeManipulators) | MUint64(kExcludeMeshes) : MUint64(0);
     }
 
     bool ueImageShown_ = false;
@@ -658,7 +659,8 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Operations 7 and 8: manipulators, hidden where UE geometry is in front
+// Operations 7 and 8: manipulators over the UE image, hidden where UE
+// geometry is in front
 //
 // Maya draws manipulators without testing them against the scene depth, so
 // they cannot be depth-tested against the UE image directly. They are drawn
@@ -710,10 +712,9 @@ public:
         if (depthState_) MStateManager::releaseDepthStencilState(depthState_);
     }
 
-    void setInputs(MRenderTarget* color, MRenderTarget* depth, bool testUeDepth) {
+    void setInputs(MRenderTarget* color, MRenderTarget* depth) {
         color_ = color;
         depth_ = depth;
-        testUeDepth_ = testUeDepth;
     }
 
     const MShaderInstance* shader() override {
@@ -734,7 +735,7 @@ public:
         MRenderTargetAssignment depthAssignment{depth_};
         shader_->setParameter("gManipColor", colorAssignment);
         shader_->setParameter("gManipDepth", depthAssignment);
-        const bool testUe = testUeDepth_ && ue_.depthTexture();
+        const bool testUe = ue_.depthTexture() != nullptr;
         if (testUe) {
             MTextureAssignment a;
             a.texture = ue_.depthTexture();
@@ -769,7 +770,6 @@ private:
     const MDepthStencilState* depthState_ = nullptr;
     MRenderTarget* color_ = nullptr;
     MRenderTarget* depth_ = nullptr;
-    bool testUeDepth_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -998,7 +998,10 @@ void LuvRenderOverride::exchangeWithUe(const MFrameContext& frame) {
     LuvSceneTracker& tracker = LuvSceneTracker::get();
     if (!session) {
         showImage_ = false;
-        hud_->setStatus("Live Unreal Viewport: UE not connected");
+        // Not in playblast images, which then match Viewport 2.0's.
+        hud_->setStatus(MConditionMessage::getConditionState("playblasting")
+                            ? MString()
+                            : MString("Live Unreal Viewport: UE not connected"));
         if (tracker.active() && !tracker.recording()) tracker.stop();
         return;
     }
@@ -1185,12 +1188,12 @@ MStatus LuvRenderOverride::setup(const MString& destination) {
     if (showImage_) {
         mayaOnly_->setShapes(tracker.mayaOnlyShapes());
         if (!mayaOnly_->empty()) ops_[opCount_++] = mayaOnly_.get();
-    }
-    if (ensureManipTargets()) {
-        manip_->setTargets(manipColor_, manipDepth_);
-        manipComposite_->setInputs(manipColor_, manipDepth_, showImage_);
-        ops_[opCount_++] = manip_.get();
-        ops_[opCount_++] = manipComposite_.get();
+        if (ensureManipTargets()) {
+            manip_->setTargets(manipColor_, manipDepth_);
+            manipComposite_->setInputs(manipColor_, manipDepth_);
+            ops_[opCount_++] = manip_.get();
+            ops_[opCount_++] = manipComposite_.get();
+        }
     }
     ops_[opCount_++] = hud_.get();
     ops_[opCount_++] = present_.get();

@@ -1,8 +1,7 @@
 """Scores disconnected_playblast_check.py: python analyze_disconnected_playblast.py <output folder>
 
 Every Live panel playblast frame without UE must match the Viewport 2.0 frame
-of the same background, alpha included. The top 40 rows are left out: the
-Live panel writes its status line there. Passes when at most 0.1 % of the
+of the same background, alpha included. Passes when at most 0.1 % of the
 pixels of each frame differ by more than 8 levels in any channel, and the top
 and bottom rows of a Viewport 2.0 gradient frame differ (so the gradient really
 was on).
@@ -31,7 +30,6 @@ def main(folder):
     for ref, live in PAIRS:
         for frame in FRAMES:
             a, b = load(folder, ref, frame), load(folder, live, frame)
-            a, b = a.crop((0, 40, a.size[0], a.size[1])), b.crop((0, 40, b.size[0], b.size[1]))
             diff = ImageChops.difference(a, b)
             worst = [max(p) for p in diff.getdata()]
             share = sum(1 for v in worst if v > 8) / len(worst)
