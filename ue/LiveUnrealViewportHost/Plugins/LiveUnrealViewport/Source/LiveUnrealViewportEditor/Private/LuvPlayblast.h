@@ -35,8 +35,12 @@ public:
 class FLuvPlayblast
 {
 public:
-	// No request for this long ends the playblast state.
-	static constexpr double kIdleSeconds = 2.0;
+	// No request for this long ends the playblast state. A heavy Maya scene
+	// takes seconds between two playblast frames (evaluating the rig, writing
+	// a large image); leaving the state then would let the world run in real
+	// time until the next frame and start that frame as a camera cut. After a
+	// playblast, Maya's next redraw (an interactive request) leaves at once.
+	static constexpr double kIdleSeconds = 30.0;
 
 	explicit FLuvPlayblast(ILuvTimeStepTarget& InTarget) : Target(InTarget) {}
 
@@ -54,7 +58,7 @@ public:
 
 	// Leave the state, if in it.
 	void OnDisconnect() { Leave(TEXT("Maya disconnected")); }
-	void OnIdleTimeout() { Leave(TEXT("no request for 2 s")); }
+	void OnIdleTimeout() { Leave(TEXT("no request for 30 s")); }
 
 	// Counts editor world ticks while in the state.
 	void OnWorldTick();

@@ -16,6 +16,8 @@
 //   --warmup N                    render warm-up count in RenderSettings (default 1 for
 //                                 deterministic requests, 0 for interactive ones)
 //   --engine-warmup M             engine warm-up count in RenderSettings (default 0)
+//   --frame-gap-ms N              deterministic: wait N ms after each frame before
+//                                 sending the next (a heavy scene), default 0
 //   --static-camera               keep the camera still (orbit angle 0.4 rad)
 //   --connect-timeout-ms N        keep retrying the connection (default 5000)
 //   --meshes                      also stream a rotating cube and a 32x32 plane
@@ -89,6 +91,7 @@ struct Options {
     long long expectTopologyRequests = -1;
     long long warmup = -1;        // -1: 1 for deterministic requests, 0 otherwise
     long long engineWarmup = 0;
+    long long frameGapMs = 0;
     std::string materials;
     u64 pickSlot = 0;
     bool expectMaterialInfo = false;
@@ -561,6 +564,7 @@ int runDeterministic(ipc::ClientSession& c, const Options& o) {
         return kExitTimeout;
     };
     for (u64 seq = 1; seq <= o.frames; ++seq) {
+        if (seq > 1 && o.frameGapMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(o.frameGapMs));
         if (Outcome w = c.acquireSendWaiting(stallLimit); w != Outcome::Ok) return verdict(w, seq);
         if (!writeRequest(c, o, seq, base | (seq == 1 ? kRequestFullSync : 0u), meshes)) return kExitNoConnection;
         c.submit();
@@ -646,6 +650,7 @@ int wmain(int argc, wchar_t** argv) {
     o.expectTopologyRequests = args.num(L"--expect-topology-requests", -1);
     o.warmup = args.num(L"--warmup", -1);
     o.engineWarmup = args.num(L"--engine-warmup", 0);
+    o.frameGapMs = args.num(L"--frame-gap-ms", 0);
     o.materials = tools::narrow(args.str(L"--materials"));
     o.pickSlot = u64(args.num(L"--pick", 0));
     o.expectNodeErrors = args.num(L"--expect-node-errors", -1);

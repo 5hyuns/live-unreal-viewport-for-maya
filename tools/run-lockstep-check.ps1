@@ -3,9 +3,11 @@
 #   1  interactive, 30 frames             (no playblast state)
 #   2  playblast, 100 frames, render warm-up 4, engine warm-up 3
 #   3  playblast, 100 frames, render warm-up 0, engine warm-up 0
-# and reads the editor log: each playblast must report 100 frames, exactly
-# 99 + engine warm-up world ticks between its first and last frame, and the
-# time step restored to the editor's own (fixed off).
+#   4  playblast, 6 frames 3 s apart (a heavy Maya scene)
+# and reads the editor log: each playblast must stay one playblast state with
+# all its frames, exactly frames - 1 + engine warm-up world ticks between its
+# first and last frame, and the time step restored to the editor's own
+# (fixed off).
 #   tools/run-lockstep-check.ps1 [-Level /Game/LuvTests/L_AxisTest]
 # Results go to build/lockstep-check/ (ue.log, fake-maya-<run>.log, result.txt).
 param(
@@ -23,7 +25,8 @@ $ueLog = Join-Path $out 'ue.log'
 $runs = @(
   @{ Name = 'interactive'; Args = @('--mode', 'interactive', '--frames', '30') },
   @{ Name = 'playblast-warm'; Args = @('--playblast', '--frames', '100', '--warmup', '4', '--engine-warmup', '3'); Engine = 3 },
-  @{ Name = 'playblast-cold'; Args = @('--playblast', '--frames', '100', '--warmup', '0', '--engine-warmup', '0'); Engine = 0 }
+  @{ Name = 'playblast-cold'; Args = @('--playblast', '--frames', '100', '--warmup', '0', '--engine-warmup', '0'); Engine = 0 },
+  @{ Name = 'playblast-slow'; Args = @('--playblast', '--frames', '6', '--warmup', '0', '--engine-warmup', '0', '--frame-gap-ms', '3000'); Engine = 0; Frames = 6 }
 )
 $lines = @()
 $ok = $true
@@ -56,14 +59,15 @@ finally {
 
 $started = @(Select-String -Path $ueLog -Pattern 'Playblast started')
 $ended = @(Select-String -Path $ueLog -Pattern 'Playblast ended \((.+)\): (\d+) frames, (\d+) world ticks between the first and the last, (\d+) in all; time step restored \(fixed (\w+)')
-$lines += "playblast states entered: $($started.Count), left: $($ended.Count) (expected 2 and 2)"
-if ($started.Count -ne 2 -or $ended.Count -ne 2) { $ok = $false }
 $playblasts = @($runs | Where-Object { $_.Name -like 'playblast*' })
+$lines += "playblast states entered: $($started.Count), left: $($ended.Count) (expected $($playblasts.Count) and $($playblasts.Count))"
+if ($started.Count -ne $playblasts.Count -or $ended.Count -ne $playblasts.Count) { $ok = $false }
 for ($i = 0; $i -lt [Math]::Min($ended.Count, $playblasts.Count); $i++) {
   $g = $ended[$i].Matches[0].Groups
   $frames = [int]$g[2].Value; $between = [int]$g[3].Value; $fixed = $g[5].Value
-  $want = 99 + $playblasts[$i].Engine
-  $good = $frames -eq 100 -and $between -eq $want -and $fixed -eq 'off'
+  $count = if ($playblasts[$i].Frames) { $playblasts[$i].Frames } else { 100 }
+  $want = $count - 1 + $playblasts[$i].Engine
+  $good = $frames -eq $count -and $between -eq $want -and $fixed -eq 'off'
   $lines += "{0}: left on '{1}', {2} frames, {3} world ticks between first and last (want {4}), {5} in all, fixed step after: {6}  {7}" -f `
     $playblasts[$i].Name, $g[1].Value, $frames, $between, $want, $g[4].Value, $fixed, $(if ($good) { 'ok' } else { 'FAIL' })
   if (-not $good) { $ok = $false }
