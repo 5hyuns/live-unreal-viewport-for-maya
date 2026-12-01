@@ -495,11 +495,27 @@ public:
     LuvSceneRender() : MSceneRender("luvMaya") {}
 
     void setUeImageShown(bool shown) { ueImageShown_ = shown; }
+    void setBackground(const MFrameContext::BackgroundParams& params) { background_ = params; }
 
     // Over the UE image nothing is cleared, so the UE color and depth stay.
+    // Without it the view is cleared to Maya's own background (color or
+    // gradient), as Viewport 2.0 draws it.
     MClearOperation& clearOperation() override {
-        mClearOperation.setMask(ueImageShown_ ? (unsigned int)MClearOperation::kClearNone
-                                              : (unsigned int)MClearOperation::kClearAll);
+        if (ueImageShown_) {
+            mClearOperation.setMask((unsigned int)MClearOperation::kClearNone);
+            return mClearOperation;
+        }
+        mClearOperation.setMask((unsigned int)MClearOperation::kClearAll);
+        float color1[4] = {background_.clearColor1.r, background_.clearColor1.g, background_.clearColor1.b,
+                           background_.clearColor1.a};
+        float color2[4] = {background_.clearColor2.r, background_.clearColor2.g, background_.clearColor2.b,
+                           background_.clearColor2.a};
+        mClearOperation.setOverridesColors(true);
+        mClearOperation.setClearColor(color1);
+        mClearOperation.setClearColor2(color2);
+        mClearOperation.setClearGradient(background_.displayGradient);
+        mClearOperation.setClearDepth(background_.clearDepthValue);
+        mClearOperation.setClearStencil(background_.clearStencilValue);
         return mClearOperation;
     }
 
@@ -515,6 +531,8 @@ private:
     }
 
     bool ueImageShown_ = false;
+    MFrameContext::BackgroundParams background_{false, true, true, true, MColor(0.36f, 0.36f, 0.36f, 1.0f),
+                                                MColor(0.36f, 0.36f, 0.36f, 1.0f), 1.0f, 0};
 };
 
 // ---------------------------------------------------------------------------
@@ -1155,6 +1173,14 @@ MStatus LuvRenderOverride::setup(const MString& destination) {
         }
     }
     scene_->setUeImageShown(showImage_);
+    // From the second frame of a playblast on, Maya reports a background
+    // that clears nothing and is opaque black; the last background that
+    // clears the color is kept instead.
+    if (const MFrameContext* frame = getFrameContext()) {
+        MFrameContext::BackgroundParams background;
+        frame->getBackgroundParameters(background);
+        if (background.clearColorFlag) scene_->setBackground(background);
+    }
     ops_[opCount_++] = scene_.get();
     if (showImage_) {
         mayaOnly_->setShapes(tracker.mayaOnlyShapes());
