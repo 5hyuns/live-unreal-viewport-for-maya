@@ -48,7 +48,40 @@ struct LuvGpuReceive::Impl {
 
 LuvGpuReceive::LuvGpuReceive() : impl_(new Impl) {}
 
-LuvGpuReceive::~LuvGpuReceive() { delete impl_; }
+LuvGpuReceive::~LuvGpuReceive() {
+    delete impl_;
+    kept_.close();
+}
+
+bool LuvGpuReceive::KeptSet::matches(const ControlBlock& control) const {
+    if (gen == 0 || control.uePid != uePid || ipc::atomicLoad(control.gpuGen) != gen) return false;
+    for (uint32_t i = 0; i < kGpuTextures; ++i)
+        if (control.colorHandle[i] != color[i] || control.depthHandle[i] != depth[i]) return false;
+    return control.ueFenceHandle == ueFence && control.mayaFenceHandle == mayaFence;
+}
+
+void LuvGpuReceive::KeptSet::take(const ControlBlock& control) {
+    close();
+    uePid = control.uePid;
+    gen = ipc::atomicLoad(control.gpuGen);
+    for (uint32_t i = 0; i < kGpuTextures; ++i) {
+        color[i] = control.colorHandle[i];
+        depth[i] = control.depthHandle[i];
+    }
+    ueFence = control.ueFenceHandle;
+    mayaFence = control.mayaFenceHandle;
+    mayaValue = 0;
+}
+
+void LuvGpuReceive::KeptSet::close() {
+    for (uint32_t i = 0; i < kGpuTextures; ++i) {
+        if (color[i]) CloseHandle(asHandle(color[i]));
+        if (depth[i]) CloseHandle(asHandle(depth[i]));
+    }
+    if (ueFence) CloseHandle(asHandle(ueFence));
+    if (mayaFence) CloseHandle(asHandle(mayaFence));
+    *this = KeptSet();
+}
 
 void LuvGpuReceive::reset() {
     delete impl_;
@@ -90,24 +123,24 @@ bool LuvGpuReceive::open(ControlBlock* control) {
     d.openedGen = gen;
     if (control->gpuPid != GetCurrentProcessId()) return false;
 
-    // The handles were duplicated into this process for this set; once the
-    // objects are open, they are not needed any more.
+    // The handles were duplicated into this process for this set. A set this
+    // Maya opened before (an earlier connection to the same editor) comes
+    // with the same handle numbers: they are the kept ones, still open, and
+    // the fence goes on from the value Maya signaled last. Any other set
+    // replaces the kept one, whose handles are closed then.
+    if (!kept_.matches(*control)) kept_.take(*control);
+    d.mayaValue = kept_.mayaValue;
     bool ok = true;
     for (uint32_t i = 0; i < kGpuTextures; ++i) {
-        HANDLE c = asHandle(control->colorHandle[i]);
-        HANDLE z = asHandle(control->depthHandle[i]);
+        HANDLE c = asHandle(kept_.color[i]);
+        HANDLE z = asHandle(kept_.depth[i]);
         ok = ok && c && z && SUCCEEDED(d.device->OpenSharedResource1(c, IID_PPV_ARGS(&d.color[i]))) &&
              SUCCEEDED(d.device->OpenSharedResource1(z, IID_PPV_ARGS(&d.depth[i])));
-        if (c) CloseHandle(c);
-        if (z) CloseHandle(z);
     }
-    HANDLE ueFence = asHandle(control->ueFenceHandle);
-    HANDLE mayaFence = asHandle(control->mayaFenceHandle);
-    ok = ok && mayaFence && SUCCEEDED(d.device5->OpenSharedFence(mayaFence, IID_PPV_ARGS(&d.mayaFence)));
     // UE publishes a slot only once its fence has passed, so Maya never
-    // waits on it; the handle is not kept.
-    if (ueFence) CloseHandle(ueFence);
-    if (mayaFence) CloseHandle(mayaFence);
+    // waits on it; only Maya's own fence is opened.
+    HANDLE mayaFence = asHandle(kept_.mayaFence);
+    ok = ok && mayaFence && SUCCEEDED(d.device5->OpenSharedFence(mayaFence, IID_PPV_ARGS(&d.mayaFence)));
     return ok;
 }
 
@@ -139,6 +172,7 @@ bool LuvGpuReceive::copy(ControlBlock* control, const ipc::SlotView& slot, MHWRe
     d.context->CopyResource(dstColor.Get(), srcColor);
     d.context->CopyResource(dstDepth.Get(), srcDepth);
     d.context->Signal(d.mayaFence.Get(), ++d.mayaValue);
+    kept_.mayaValue = d.mayaValue;
     // Submit now: UE reuses the pair only once this signal has happened.
     d.context->Flush();
     ipc::atomicStore(control->mayaRelease[slot.gpuPair], d.mayaValue);

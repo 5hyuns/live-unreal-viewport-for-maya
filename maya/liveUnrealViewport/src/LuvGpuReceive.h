@@ -7,6 +7,11 @@
 // signals its fence and stores the value for that pair, so UE knows when it
 // may write the pair again.
 //
+// UE duplicates the handles of a shared set into Maya once. Maya keeps them
+// open while that set is current, also across a disconnect: when this Maya
+// connects to the same editor again, UE may go on with the same set, and
+// its handle numbers are then still Maya's own.
+//
 // Main thread only.
 #pragma once
 
@@ -36,15 +41,29 @@ public:
     bool copy(luv::protocol::ControlBlock* control, const luv::ipc::SlotView& slot, MHWRender::MTexture* color,
               MHWRender::MTexture* depth);
 
-    // Drops everything opened for the connection.
+    // Drops everything opened for the connection (the kept handles stay).
     void reset();
-
 
 private:
     struct Impl;
+    // The handles of the last set opened, kept open until another set
+    // replaces it, and the last value Maya signaled on that set's fence.
+    struct KeptSet {
+        uint32_t uePid = 0;
+        uint32_t gen = 0;
+        uint64_t color[luv::protocol::kGpuTextures] = {};
+        uint64_t depth[luv::protocol::kGpuTextures] = {};
+        uint64_t ueFence = 0;
+        uint64_t mayaFence = 0;
+        uint64_t mayaValue = 0;
+        bool matches(const luv::protocol::ControlBlock& control) const;
+        void take(const luv::protocol::ControlBlock& control);
+        void close();
+    };
     bool open(luv::protocol::ControlBlock* control);
     void turnOff(luv::protocol::ControlBlock* control, const MString& why);
 
     Impl* impl_;
+    KeptSet kept_;
     uint64_t framesCopied_ = 0;
 };
