@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Unreal Viewport for Maya</title>
+<meta name="description" content="Unreal Engine renders your Maya viewport live. Keep your rigs and keys in Maya and see the shot under the Unreal level's lights and shadows. Free, MIT license.">
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&display=swap" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="ko" href="ko.html">
+<link rel="alternate" hreflang="x-default" href="index.html">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="mark" href="#top" aria-label="Live Unreal Viewport for Maya, back to top"><b>LIVE UNREAL VIEWPORT</b><span>for Maya</span></a>
+    <nav class="nav-links" aria-label="Page sections">
+      <a href="#playblast">Playblast</a>
+      <a href="#how">How it works</a>
+      <a href="#assets">Unreal assets</a>
+      <a href="#spec">Details</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-end">
+      <div class="lang" role="group" aria-label="Language · 언어 선택">
+        <a href="ko.html" hreflang="ko" lang="ko" data-lang="ko">KO</a>
+        <a href="index.html" hreflang="en" lang="en" aria-current="page" data-lang="en">EN</a>
+      </div>
+      <a class="btn btn-primary" href="#install">Install</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top" aria-labelledby="hero-title">
+  <div class="hero-media">
+    <img src="assets/hero-astrobot.jpg" alt="Maya with the Live view on: a rigged robot character with its animation controls drawn over Unreal's lighting and depth of field, in front of a desert level" fetchpriority="high" width="2560" height="1440" style="object-position: 70% 40%">
+  </div>
+  <p class="credit hero-credit">Astro Bot™ © Sony Interactive Entertainment. Unofficial fan remake.<br>Environment: Stack O Bot (Unreal Engine sample).</p>
+  <div class="hud" aria-hidden="true">
+    <span class="live"><i></i>LIVE</span>
+    <span class="sep"></span>
+    <span>UE 5.4</span>
+    <span class="sep"></span>
+    <span>F <span id="frame">0001</span></span>
+  </div>
+  <div class="hero-copy">
+    <div class="wrap">
+      <h1 id="hero-title">Your Maya viewport,<br>rendered by Unreal</h1>
+      <p class="sub">Keep your rigs, keys and deformers in Maya, and see the shot under the Unreal level's lights and shadows. No FBX export, no waiting for test renders.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/5hyuns/live-unreal-viewport-for-maya/releases/latest/download/LiveUnrealViewport-Setup.exe">Download installer
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 2v9M4 7.5 8 11.5 12 7.5M3 14h10"/></svg>
+        </a>
+        <a class="btn btn-line" href="#how">See how it works</a>
+      </div>
+      <div class="facts"><span>Free · MIT license</span><span>Windows 10/11</span><span>Maya 2026</span><span>Unreal Engine 5.4</span></div>
+    </div>
+  </div>
+</section>
+
+<section class="signal" aria-label="How one frame is drawn">
+  <div class="wrap">
+    <div class="stages-wrap">
+    <div class="track" aria-hidden="true"><span class="runner"></span></div>
+    <ol class="stages">
+      <li class="stage">
+        <div class="name">MAYA</div>
+        <p>Sends the deformed meshes, transforms, camera, time and lights.</p>
+      </li>
+      <li class="stage">
+        <div class="name">UNREAL ENGINE</div>
+        <p>Renders that frame inside the open level, through the Maya camera.</p>
+      </li>
+      <li class="stage">
+        <div class="name">MAYA VIEWPORT</div>
+        <p>Maya draws its manipulators and selection on top of the Unreal image, matched by depth.</p>
+      </li>
+    </ol>
+    </div>
+    <p class="note"><b>On one PC, with no network,</b> this repeats every frame.</p>
+  </div>
+</section>
+
+<section class="chapter paper" id="playblast" aria-labelledby="pb-title">
+  <div class="wrap">
+    <div class="pb-head">
+      <h2 id="pb-title">Your playblast<br>is the render</h2>
+      <p class="lead">Playblast as usual from the panel showing the Live view, and you get a movie with Unreal's lighting, shadows, motion blur and depth of field. Maya waits for Unreal to render each frame, so the timing and camera match your animation frame for frame.</p>
+    </div>
+  </div>
+  <figure class="compare-fig">
+    <div class="shot ratio-16x9"><video src="assets/playblast-astrobot-pip.mp4" poster="assets/playblast-astrobot-pip.jpg" autoplay muted loop playsinline aria-label="Unreal render of an animated character on a platform in a desert level; bottom left, the same shot as a grey Maya Viewport 2.0 playblast" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+    <figcaption>A playblast from the Live view, rendered by Unreal. Bottom left: the same frames in Viewport 2.0.<span class="credit">Astro Bot™ © Sony Interactive Entertainment. Unofficial fan remake. Environment: Stack O Bot (Unreal Engine sample).</span></figcaption>
+  </figure>
+  <div class="wrap">
+    <div class="pb-media">
+      <figure>
+        <div class="shot gif ratio-16x9"><video src="assets/playblast-soldiers.mp4" poster="assets/playblast-soldiers.jpg" autoplay muted loop playsinline aria-label="A playblast rendered by Unreal: soldiers move through tall grass under a stormy sky, with an explosion beyond a bridge" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>Unreal's lighting, motion blur and depth of field, straight out of a playblast.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot ratio-16x9 compare" style="--split: 20%; background-image: url(assets/playblast-tree-compare.jpg)" role="img" aria-label="A tree spirit's face in roots, split at a movable divider: Maya Viewport 2.0 wireframe on the left, the Unreal render on the right"><video class="compare-video" src="assets/playblast-tree-compare.mp4" autoplay muted loop playsinline preload="auto" aria-hidden="true"></video><canvas class="compare-canvas" aria-hidden="true"></canvas><span class="compare-tag l">Viewport 2.0</span><span class="compare-tag r">Unreal</span><span class="compare-handle" aria-hidden="true"></span><input class="compare-range" type="range" min="0" max="100" step="1" value="20" aria-label="Divider: Viewport 2.0 on the left, Unreal on the right"></div>
+        <figcaption>Drag the divider to compare Viewport 2.0 with Unreal.</figcaption>
+      </figure>
+    </div>
+    <div class="frame-facts">
+      <div><h3>Settled frames</h3><p>Each frame is rendered 16 times first (64 at the start of a shot) so anti-aliasing and Lumen settle before capture.</p></div>
+      <div><h3>Waits for shaders</h3><p>A frame whose shaders are still compiling is rendered again once they finish, so placeholder materials never reach the movie.</p></div>
+      <div><h3>Camera sequencer</h3><p>Every camera cut starts clean, with no ghosting carried over from the previous shot.</p></div>
+      <div><h3>Output modes</h3><p>Choose Lit, Unlit, World Normal or Scene Depth and playblast the same shot again.</p></div>
+    </div>
+
+    <div class="uses">
+      <h3 class="uses-title">What it's for</h3>
+      <div class="uses-grid">
+        <article>
+          <h3>Portfolios and prototypes</h3>
+          <p>Show your animation lit and shadowed instead of as a grey playblast.</p>
+        </article>
+        <article>
+          <h3>Previz</h3>
+          <p>The whole team reviews the same picture, close to the final frame, so everyone quickly gets on the same page about the shot. Every shot can use the same level, with the same set and lighting.</p>
+        </article>
+        <article>
+          <h3>AI video</h3>
+          <p>Show the lighting, mood and staging as footage instead of describing them in words. Feed in a movie where you set the lights, camera and performance yourself, and you get the shot you intended.</p>
+          <p class="hint">For AI input, turn off curves and locators in Maya's Show menu before the playblast.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="chapter dark" id="how" aria-labelledby="how-title">
+  <div class="wrap split">
+    <div>
+      <h2 id="how-title">Work in Maya,<br>see it in Unreal</h2>
+      <p class="lead">Press <span class="ui">Start Live</span> once in the Live panel and Unreal Engine renders the Maya viewport you picked. All you need is an Unreal Editor with a level open on the same PC.</p>
+      <ul class="rows">
+        <li><h3>Rigs stay in Maya</h3><p>Skin clusters, blend shapes or any other deformer: Unreal gets the deformed result Maya computes. No rebuilding the rig for Unreal.</p></li>
+        <li><h3>Maya's tools stay on top</h3><p>Maya draws manipulators, selection wireframes, curves and locators over the Unreal image, matched by depth.</p></li>
+        <li><h3>Unreal owns the look</h3><p>Lighting, post-processing and exposure follow the Unreal level's settings. Change a light in Unreal and the Maya view updates right away.</p></li>
+        <li><h3>Gaps are marked</h3><p>Items that don't go to Unreal, such as NURBS and hair, are flagged in the viewport and listed in the panel, so you always know what is missing.</p></li>
+      </ul>
+    </div>
+    <div class="stack">
+      <figure>
+        <div class="shot ratio-16x9"><video src="assets/how-maya-view.mp4" poster="assets/how-maya-view.jpg" autoplay muted loop playsinline aria-label="Maya with the Live view on: an Unreal level of a gothic temple fills Maya's viewport, with the outliner listing the level's actors" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>The Unreal level fills Maya's viewport, and its actors show up in the Outliner.<span class="credit">Environment: IthrisCemetery (Unreal Engine asset).</span></figcaption>
+      </figure>
+      <figure>
+        <div class="shot ratio-16x9"><video src="assets/how-start-live.mp4" poster="assets/how-start-live.jpg" autoplay muted loop playsinline aria-label="Maya's Live panel: Start Live turns the viewport into Unreal's picture, then a cylinder is bent by a deformer and the camera orbits while Unreal keeps up" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>Press Start Live and the viewport switches to Unreal. Bend the mesh or move the camera, and Unreal follows.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="dark" id="assets" aria-labelledby="assets-title">
+  <figure class="bleed">
+    <div class="shot"><video src="assets/assets-level-ruined-city.mp4" poster="assets/assets-level-ruined-city.jpg" autoplay muted loop playsinline aria-label="A ruined city street in an Unreal level: wrecked buildings, a burning armored vehicle and debris under a stormy sky" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+    <figcaption>Open a finished Unreal level and the set, lights and effects are already there.</figcaption>
+  </figure>
+  <div class="assets-chapter"><div class="wrap">
+    <div class="assets-body">
+      <div>
+        <h2 id="assets-title">Unreal levels and<br>Fab assets in your Maya scene</h2>
+        <p class="lead">Unreal already has plenty of well-made levels, materials and effects. Instead of building a set, open the level you want and animate your character inside it.</p>
+      </div>
+      <ul class="rows">
+        <li><h3>Effects and props</h3><p>Place an Engine Actor in Maya, pick a Niagara system, a Blueprint or a static or skeletal mesh, and Unreal places it right there. Fire, smoke and dust come from Unreal.</p></li>
+        <li><h3>Unreal materials</h3><p>Link an Unreal material to a Maya shading group and key its parameters. Materials with similar names are found and linked automatically.</p></li>
+        <li><h3>Level editing</h3><p>Click a level actor in the Live view and move it with Maya's tools. Saving the Maya scene saves the new position in the Unreal level too.</p></li>
+        <li><h3>Project assets</h3><p>Any asset in your Unreal project works, including ones you brought in from Fab.</p></li>
+      </ul>
+    </div>
+    <div class="assets-media">
+      <figure>
+        <div class="shot ratio-16x9"><video src="assets/assets-fx-fire-wings.mp4" poster="assets/assets-fx-fire-wings.jpg" autoplay muted loop playsinline aria-label="Fire wings from Unreal spread behind a character animated in Maya, at night in a city park" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>Effects: fire wings around a character animated in Maya.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot ratio-16x9"><video src="assets/assets-fx-flood.mp4" poster="assets/assets-fx-flood.jpg" autoplay muted loop playsinline aria-label="Grey house blocks from Maya stand in a churning flood rendered by Unreal" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>Effects: a flood surging between the houses.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot ratio-16x9"><video src="assets/assets-level-forest-deer.mp4" poster="assets/assets-level-forest-deer.jpg" autoplay muted loop playsinline aria-label="A deer stands in light between misty cliffs, with grass and leaves moving in the wind, rendered by Unreal" style="width:100%;height:100%;object-fit:cover;display:block"></video></div>
+        <figcaption>Levels: fog, foliage and wind come with the level.</figcaption>
+      </figure>
+    </div>
+  </div></div>
+</section>
+
+<section class="chapter paper" id="spec" aria-labelledby="spec-title">
+  <div class="wrap">
+    <div class="spec-head">
+      <h2 id="spec-title">Details</h2>
+      <p class="lead">Features not covered above, and the limits worth knowing first. Unreal owns the render settings; Maya sends only the scene.</p>
+    </div>
+
+    <div class="spec">
+      <section>
+        <h3>Lights and materials</h3>
+        <ul>
+          <li><b>Maya lights:</b> can be sent as Unreal lights. Lighting channels (0–2) let a light reach only certain characters.</li>
+          <li><b>Material auto-match:</b> finds and links Unreal materials with similar names, even when prefixes, suffixes, case or namespaces differ. With no match, the Maya shader's color and texture are shown.</li>
+          <li><b>Texture files directly:</b> use an image file on disk as a material's texture parameter, without importing it.</li>
+          <li>Changes that need a shader compile show up in Maya once the compile finishes.</li>
+        </ul>
+      </section>
+      <section>
+        <h3>Pipeline</h3>
+        <ul>
+          <li>Alembic GPU cache and collision are supported.</li>
+          <li>Bake a Maya mesh to a static mesh to keep it in Unreal.</li>
+          <li>Import Unreal cameras into Maya, sync Sequencer to Maya time, and read Maya time from Blueprints.</li>
+          <li>Level edits save in World Partition levels too.</li>
+        </ul>
+      </section>
+      <section>
+        <h3>Local operation</h3>
+        <ul>
+          <li>On DirectX 11 the image is shared directly on the GPU (recommended); on OpenGL Core it is copied through memory.</li>
+          <li>Run several Maya and Unreal pairs side by side.</li>
+          <li>When you disconnect, the Unreal Editor's and Maya's runtime settings (background throttling, GPU Override, cached playback fill mode, viewport renderer) are restored.</li>
+        </ul>
+      </section>
+    </div>
+
+    <div class="limits">
+      <div>
+        <h3>Requirements and limits</h3>
+        <p class="lead-s">Good to know before you start.</p>
+      </div>
+      <table class="table">
+        <tr><th scope="row">Requirements</th><td>Windows 10/11, Maya 2026, Unreal Engine 5.4. Maya and Unreal must run on the same PC.</td></tr>
+        <tr><th scope="row">Sent to Unreal</th><td>Polygon meshes, lights, cameras, GPU caches, Engine Actors</td></tr>
+        <tr><th scope="row">Drawn by Maya on top</th><td>NURBS, hair, Maya particles, USD, Bifrost. They appear over the Unreal image but get no Unreal lighting or shadows.</td></tr>
+        <tr><th scope="row">Output</th><td>A tone-mapped sRGB image (no HDR).</td></tr>
+        <tr><th scope="row">What stays in Unreal</th><td>Maya meshes are not kept as Unreal assets unless you bake them to static meshes. Level actors moved from Maya stay where you moved them.</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="chapter dark" id="faq" aria-labelledby="faq-title">
+  <div class="wrap faq-grid">
+    <h2 id="faq-title">FAQ</h2>
+    <div class="faq">
+      <details>
+        <summary>Is it really free?<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></summary>
+        <p class="a">Yes. It is free software under the MIT license.</p>
+      </details>
+      <details>
+        <summary>Do I need to know Unreal?<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></summary>
+        <p class="a">You only need a level open in the Unreal Editor. All animation work happens in Maya; you go to the Unreal Editor only when you want to change lighting or the look.</p>
+      </details>
+      <details>
+        <summary>Do I have to move my rig or character to Unreal?<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></summary>
+        <p class="a">No. The deformed result Maya computes goes across every frame, so the rig stays in Maya. No FBX export either.</p>
+      </details>
+      <details>
+        <summary>Does it need the internet or a server?<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></summary>
+        <p class="a">No. Maya and Unreal talk to each other on the same PC, with no network.</p>
+      </details>
+      <details>
+        <summary>How do I uninstall it?<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9 3v12M3 9h12"/></svg></summary>
+        <p class="a">Go to Settings &gt; Apps &gt; Installed apps in Windows and uninstall it.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="close" id="install" aria-labelledby="install-title">
+  <div class="shot"><video src="assets/install-forest-valley.mp4" poster="assets/install-forest-valley.jpg" autoplay muted loop playsinline aria-hidden="true"></video></div>
+  <div class="wrap">
+    <h2 id="install-title">One installer<br>to get started</h2>
+    <p class="lead">The installer sets up the Maya plug-in and the Unreal plug-in together.</p>
+    <ol class="steps">
+      <li>Run the installer.</li>
+      <li>Open your project and a level in the Unreal Editor.</li>
+      <li>Press Start Live in Maya's Live panel.</li>
+    </ol>
+    <div class="cta">
+      <a class="btn btn-primary" href="https://github.com/5hyuns/live-unreal-viewport-for-maya/releases/latest/download/LiveUnrealViewport-Setup.exe">Download installer</a>
+      <a class="btn btn-line" href="https://github.com/5hyuns/live-unreal-viewport-for-maya/blob/main/docs/user-guide.md">User guide</a>
+    </div>
+    <div class="facts"><span>Free · MIT license</span><span>Windows 10/11</span><span>Maya 2026</span><span>Unreal Engine 5.4</span></div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="mark" href="#top"><b>LIVE UNREAL VIEWPORT</b><span>for Maya</span></a>
+    <nav aria-label="Footer">
+      <a href="https://github.com/5hyuns/live-unreal-viewport-for-maya">GitHub</a>
+      <span>MIT License</span>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/site.js" defer></script>
+</body>
+</html>
