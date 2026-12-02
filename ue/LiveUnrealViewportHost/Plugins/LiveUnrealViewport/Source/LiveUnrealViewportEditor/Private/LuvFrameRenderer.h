@@ -39,8 +39,10 @@ struct FLuvViewRequest
 	bool bOrtho = false;
 	LuvCoords::EMayaUp Up = LuvCoords::EMayaUp::Y;
 	bool bDeterministic = false;
-	// Extra passes at the same time and camera before the one read back, so
-	// temporal effects (TSR, Lumen, exposure) settle.
+	// Extra passes at the same time and camera, so temporal effects (TSR,
+	// Lumen, exposure) settle: before the one read back, or after it for a
+	// playblast frame that continues a shot (they settle the next frame's
+	// history).
 	uint32 WarmupPasses = 0;
 	bool bCameraCut = false;  // the first pass drops temporal history
 	// Maya's scene settings (RenderSettings): render resolution in percent

@@ -547,10 +547,27 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 		ViewState.Allocate(GMaxRHIFeatureLevel);
 	}
 
-	// 2. Render the editor world with Maya's camera: the warm-up passes, then
+	// 2. Render the editor world with Maya's camera: the warm-up passes and
 	// the pass that is read back. Each pass gets its own scene frame number,
 	// so temporal history advances as over that many frames. The depth pass
-	// runs on the last pass only (its target is set just before it).
+	// runs on the read-back pass only (its target is set just before it).
+	//
+	// What moved since the last request (transforms, deformed poses) has
+	// velocity in the first pass only: each further pass starts a new frame
+	// for velocity, as the engine does once per engine frame, so its history
+	// is reprojected from where the pixels are now. Otherwise every warm-up
+	// pass would look up the history of a moving character where it was a
+	// frame ago, and its lighting (TSR, Lumen) would never settle.
+	FSceneInterface* Scene = World->Scene;
+	uint32 PassesDone = 0;
+	auto Pass = [&](bool bCut, float Adapt)
+	{
+		if (PassesDone++ > 0)
+		{
+			ENQUEUE_RENDER_COMMAND(LuvVelocityFrame)([Scene](FRHICommandListImmediate&) { Scene->StartFrame(); });
+		}
+		RenderPass(World, TargetResource, Request, bCut, Adapt);
+	};
 	uint32 Warmup = Request.WarmupPasses;
 	if (Request.bCameraCut)
 	{
@@ -561,6 +578,15 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 	const uint32 ResetPass = Request.bCameraCut ? 0u
 		: (Warmup > 0 && ResetSetting > 0) ? FMath::Min<uint32>(uint32(ResetSetting - 1), Passes - 2)
 										   : MAX_uint32;
+	// A playblast frame that continues a shot is read back from its first
+	// pass, as a game frame at the playblast's time step: its history is the
+	// previous frame, settled by that frame's warm-up passes, and its velocity
+	// gives the motion blur. Its own warm-up passes run after the read-back,
+	// so the next frame starts from settled history. A camera cut or a still
+	// view (the settle after a move) has no previous frame to build on: its
+	// warm-up passes come first.
+	const bool bWarmupAfter = Request.bDeterministic && !Request.bCameraCut && ResetPass == MAX_uint32;
+	const uint32 PassesBefore = bWarmupAfter ? 0u : Passes - 1;
 	// Auto exposure adapts by the view family's time step. For interactive
 	// frames that is the time since the previous one (UE's own viewport
 	// renders every editor tick; this view renders only when Maya asks), and
@@ -582,9 +608,9 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 			FrameAdapt = kWarmupAdapt;
 		}
 	}
-	for (uint32 Pass = 0; Pass + 1 < Passes; ++Pass)
+	for (uint32 Index = 0; Index < PassesBefore; ++Index)
 	{
-		RenderPass(World, TargetResource, Request, Pass == ResetPass, WarmupAdapt);
+		Pass(Index == ResetPass, WarmupAdapt);
 	}
 	auto SetReadbackTarget = [&RingRef, &Extension, &SlotIndex, Size]()
 	{
@@ -602,7 +628,8 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 		});
 	};
 	SetReadbackTarget();
-	RenderPass(World, TargetResource, Request, Request.bCameraCut && Passes == 1, FrameAdapt);
+	Pass(Request.bCameraCut && Passes == 1, FrameAdapt);
+	bool bRenderedAgain = false;
 
 	// The editor compiles a shader a material lacks when something first draws
 	// with it (a mesh that has just started deforming uses another vertex
@@ -621,12 +648,13 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 		ViewState.Destroy();
 		ViewState.Allocate(GMaxRHIFeatureLevel);
 		const uint32 CutWarmup = uint32(FMath::Clamp(CVarCameraCutWarmup.GetValueOnGameThread(), 0, 256));
-		for (uint32 Pass = 0; Pass < CutWarmup; ++Pass)
+		for (uint32 Index = 0; Index < CutWarmup; ++Index)
 		{
-			RenderPass(World, TargetResource, Request, Pass == 0, WarmupAdapt);
+			Pass(Index == 0, WarmupAdapt);
 		}
 		SetReadbackTarget();
-		RenderPass(World, TargetResource, Request, CutWarmup == 0, FrameAdapt);
+		Pass(CutWarmup == 0, FrameAdapt);
+		bRenderedAgain = true;
 		UE_LOG(LogLiveUnrealViewport, Log, TEXT("Playblast frame rendered again after shaders compiled (%u warm-up passes)."), CutWarmup);
 	}
 
@@ -667,6 +695,16 @@ uint64 FLuvFrameRenderer::Render(const FLuvViewRequest& Request)
 		// thread's frame, so its fence can signal as soon as the GPU is done.
 		RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread);
 	});
+
+	// 4. The warm-up passes of a frame read back from its first pass. The
+	// copy above is queued before them, so they do not change its image.
+	if (bWarmupAfter && !bRenderedAgain)
+	{
+		for (uint32 Index = 0; Index + 1 < Passes; ++Index)
+		{
+			Pass(false, WarmupAdapt);
+		}
+	}
 
 	LastRenderMsValue = (FPlatformTime::Seconds() - Start) * 1000.0;
 	return Order;

@@ -184,8 +184,8 @@ void FLuvMeshSceneProxy::UpdateFrame_RenderThread(FRHICommandListBase& RHICmdLis
 		// the previous pose for this engine frame.
 		CurrentPositions ^= 1;
 		WriteDeformingPose_RenderThread(RHICmdList, CurrentPositions, Frame);
-		PoseFrameNumber = GFrameNumberRenderThread;
 		bHasPreviousPose = true;
+		bPoseDrawn = false;
 	}
 	else
 	{
@@ -268,8 +268,14 @@ void FLuvMeshSceneProxy::AddDeformingMesh(const FSceneView* View, int32 ViewInde
 	FLuvDeformingUserData& User = Collector.AllocateOneFrameResource<FLuvDeformingUserData>();
 	FGeometryCacheVertexFactoryUserData& Data = User.Data;
 	// The previous position is MotionBlurData * Extension + Origin + Position * Scale:
-	// the other buffer while the pose is new, the current position after that.
-	const bool bFresh = bHasPreviousPose && PoseFrameNumber == GFrameNumberRenderThread;
+	// the other buffer in the first view family drawn after a new pose, the
+	// current position after that.
+	if (bHasPreviousPose && !bPoseDrawn)
+	{
+		bPoseDrawn = true;
+		PoseFamilyFrame = View->Family->FrameNumber;
+	}
+	const bool bFresh = bHasPreviousPose && PoseFamilyFrame == View->Family->FrameNumber;
 	Data.MeshOrigin = FVector3f::ZeroVector;
 	Data.MeshExtension = FVector3f::OneVector;
 	Data.MotionBlurDataOrigin = FVector3f::ZeroVector;

@@ -13,8 +13,9 @@
 // second stream, so each vertex has its own velocity and the mesh gets
 // motion blur as a skeletal mesh does. Two position buffers take turns: a
 // new pose goes into one, the other holds the pose before it. The velocity
-// counts for the engine frame that brought the new pose only, as with a
-// moved transform; afterwards the previous positions equal the current
+// counts for the first view family rendered after the new pose only (its
+// history holds the pose before); later families, such as further passes
+// of the same engine frame, see the previous positions equal the current
 // ones. Its materials need the "Used with Geometry Cache" usage (the editor
 // adds it when missing). It has one UV set (UV0 also stands for UV1).
 //
@@ -78,8 +79,10 @@ private:
 	FGeomCacheColorBuffer ColorBuffer;
 	FGeomCacheVertexFactory DeformingFactory;
 	int32 CurrentPositions = 0;
-	uint32 PoseFrameNumber = MAX_uint32;  // render-thread frame number of the newest pose
 	bool bHasPreviousPose = false;
+	// The view family that drew the newest pose first: it alone gets velocity.
+	mutable bool bPoseDrawn = false;
+	mutable uint32 PoseFamilyFrame = 0;
 
 	FDynamicMeshIndexBuffer32 IndexBuffer;
 	TArray<FSection> Sections;
