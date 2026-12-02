@@ -2,14 +2,33 @@
   (function () {
     var el = document.getElementById('frame');
     if (!el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    var start = null;
+    var start = null, last = 0;
     function tick(t) {
       if (start === null) start = t;
       var f = Math.floor((t - start) / (1000 / 24)) % 240 + 1;
-      el.textContent = String(f).padStart(4, '0');
+      if (f !== last) { last = f; el.textContent = String(f).padStart(4, '0'); }
       requestAnimationFrame(tick);
     }
     requestAnimationFrame(tick);
+  })();
+
+  // Videos load and play only while they are on screen, and pause when they
+  // scroll away, so the page does not decode every clip at once.
+  (function () {
+    var vids = document.querySelectorAll('video[data-autoplay]');
+    function play(v) {
+      if (v.preload === 'none') v.preload = 'auto';
+      var p = v.play();
+      if (p && p.catch) p.catch(function () {});
+    }
+    if (!('IntersectionObserver' in window)) { vids.forEach(play); return; }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting) play(e.target);
+        else if (!e.target.paused) e.target.pause();
+      });
+    }, { rootMargin: '200px 0px', threshold: 0.01 });
+    vids.forEach(function (v) { io.observe(v); });
   })();
 
   // Drag-to-compare. The video holds both shots side by side (Viewport 2.0 | Unreal);
@@ -20,7 +39,14 @@
       var video = box.querySelector('.compare-video');
       var canvas = box.querySelector('.compare-canvas');
       var range = box.querySelector('.compare-range');
-      var ctx = canvas.getContext('2d');
+      var ctx = canvas.getContext('2d', { alpha: false });
+      var pending = false;
+      // Dragging fires many pointer events per screen refresh; draw at most once per refresh.
+      function requestDraw() {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(function () { pending = false; draw(); });
+      }
       var split = parseFloat(range.value) / 100;
 
       function draw() {
@@ -44,7 +70,7 @@
         split = pct / 100;
         box.style.setProperty('--split', pct + '%');
         range.value = Math.round(pct);
-        draw();
+        requestDraw();
       }
       range.addEventListener('input', function () { setSplit(+range.value); });
       function fromPointer(ev) {
