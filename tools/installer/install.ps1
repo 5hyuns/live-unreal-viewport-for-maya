@@ -3,7 +3,8 @@
 # tools/make-installer.ps1), or removes both with -Uninstall.
 #
 #   UE plugin   -> <UE 5.4>\Engine\Plugins\Marketplace\LiveUnrealViewport, enabled in every project
-#   Maya module -> <Documents>\maya\modules\LiveUnrealViewport(.mod), loaded when Maya starts
+#   Maya module -> <Documents>\maya\modules\LiveUnrealViewport(.mod), one plug-in per Maya
+#                  version (2022, 2024, 2026); it loads when each installed one of them starts
 #   guide, notices, this script (for removal) -> <Program Files>\Live Unreal Viewport
 #
 # Options (all optional; the defaults find the installed programs):
@@ -38,7 +39,8 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 
 $ProductName = 'Live Unreal Viewport'
 $UninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LiveUnrealViewport'
-$MayaVersion = '2026'
+# The Maya versions the module has a plug-in for (LiveUnrealViewport.mod).
+$MayaVersions = @('2022', '2024', '2026')
 $UeVersion = '5.4'
 $AutoLoadLine = 'evalDeferred("autoLoadPlugin(\"\", \"liveUnrealViewport\", \"liveUnrealViewport\")");'
 
@@ -133,13 +135,30 @@ function Wait-ProgramsClosed([string]$engine, [string]$mayaApp) {
   }
 }
 
-function Set-AutoLoad([string]$mayaApp, [bool]$on) {
-  $prefs = Join-Path $mayaApp "$MayaVersion\prefs\pluginPrefs.mel"
-  $lines = if (Test-Path $prefs) { @(Get-Content $prefs) } else { @("//Maya Preference $MayaVersion", '//', '//') }
-  $lines = @($lines | Where-Object { $_ -notmatch 'autoLoadPlugin\(\\"\\", \\"liveUnrealViewport\\"' })
-  if ($on) { $lines += $AutoLoadLine }
-  New-Item -ItemType Directory -Force (Split-Path $prefs) | Out-Null
-  Set-Content -Path $prefs -Value $lines -Encoding ascii
+# The supported Maya versions installed on this computer.
+function Find-MayaVersions {
+  $found = @()
+  foreach ($v in $MayaVersions) {
+    $dirs = @(Join-Path $env:ProgramFiles "Autodesk\Maya$v")
+    $key = (Get-Hklm64).OpenSubKey("SOFTWARE\Autodesk\Maya\$v\Setup\InstallPath")
+    if ($key) { $dirs += $key.GetValue('MAYA_INSTALL_LOCATION') }
+    if ($dirs | Where-Object { $_ -and (Test-Path (Join-Path $_ 'bin\maya.exe')) }) { $found += $v }
+  }
+  return $found
+}
+
+# Turns the plug-in's auto-load on in the given Maya versions' preferences,
+# or off in every version's preferences that has it.
+function Set-AutoLoad([string]$mayaApp, [bool]$on, [string[]]$versions = $MayaVersions) {
+  foreach ($v in $versions) {
+    $prefs = Join-Path $mayaApp "$v\prefs\pluginPrefs.mel"
+    if (-not $on -and -not (Test-Path $prefs)) { continue }
+    $lines = if (Test-Path $prefs) { @(Get-Content $prefs) } else { @("//Maya Preference $v", '//', '//') }
+    $lines = @($lines | Where-Object { $_ -notmatch 'autoLoadPlugin\(\\"\\", \\"liveUnrealViewport\\"' })
+    if ($on) { $lines += $AutoLoadLine }
+    New-Item -ItemType Directory -Force (Split-Path $prefs) | Out-Null
+    Set-Content -Path $prefs -Value $lines -Encoding ascii
+  }
 }
 
 function Remove-Files([object]$manifest) {
@@ -194,10 +213,15 @@ if (-not ((Test-Writable $marketplace) -and (Test-Writable $InstallDir))) {
     $(if ($Quiet) { '-Quiet' }) + $(if ($NoRegister) { '-NoRegister' }))
 }
 
-$mayaFound = Test-Path (Join-Path $env:ProgramFiles "Autodesk\Maya$MayaVersion\bin\maya.exe")
-$intro = "This installs $ProductName for Maya $MayaVersion and Unreal Engine $UeVersion.`n`n" +
+# The plug-in loads by itself in every supported Maya found here; with none
+# found, in all of them once they are installed.
+$mayaFound = @(Find-MayaVersions)
+$autoLoadVersions = if ($mayaFound) { $mayaFound } else { $MayaVersions }
+$supported = "Maya " + ($MayaVersions -join ', ')
+$intro = "This installs $ProductName for $supported and Unreal Engine $UeVersion.`n`n" +
   "Unreal plugin: $marketplace\LiveUnrealViewport`nMaya plug-in: $MayaAppDir\modules`nUser guide: $InstallDir`n`n" +
-  "Close Maya and Unreal Editor before you continue." + $(if (-not $mayaFound) { "`n`nMaya $MayaVersion was not found in its default folder. The Maya plug-in is installed anyway and loads when Maya $MayaVersion starts." })
+  "Close Maya and Unreal Editor before you continue." +
+  $(if ($mayaFound) { "`n`nFound: Maya $($mayaFound -join ', ')." } else { "`n`nNo supported Maya ($($MayaVersions -join ', ')) was found. The Maya plug-in is installed anyway and loads when one of them starts." })
 if ((Show-Message $intro 'Information' 'OKCancel') -notin @('OK')) { exit 1 }
 Wait-ProgramsClosed $EngineDir $MayaAppDir
 
@@ -227,7 +251,7 @@ Write-Host "Installing the Maya module to $modules"
 New-Item -ItemType Directory -Force $modules | Out-Null
 Copy-Item -Recurse (Join-Path $work 'maya\LiveUnrealViewport') $mayaModuleDir
 Copy-Item (Join-Path $work 'maya\LiveUnrealViewport.mod') $mayaModFile
-Set-AutoLoad $MayaAppDir $true
+Set-AutoLoad $MayaAppDir $true $autoLoadVersions
 
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
 foreach ($f in @('user-guide.md', 'THIRD_PARTY_NOTICES.txt')) { Copy-Item (Join-Path $work $f) $InstallDir -Force }
@@ -236,7 +260,7 @@ $version = (Get-Content (Join-Path $uePlugin 'LiveUnrealViewport.uplugin') -Raw 
 $manifest = [ordered]@{
   version = $version; engineDir = $EngineDir; uePlugin = $uePlugin
   mayaAppDir = $MayaAppDir; mayaModuleDir = $mayaModuleDir; mayaModFile = $mayaModFile
-  registered = (-not $NoRegister); installed = (Get-Date).ToString('s')
+  mayaVersions = @($autoLoadVersions); registered = (-not $NoRegister); installed = (Get-Date).ToString('s')
 }
 $manifest | ConvertTo-Json | Set-Content $manifestPath -Encoding utf8
 
@@ -257,7 +281,7 @@ Remove-Item -Recurse -Force $work
 $projects = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Unreal Projects'
 $copies = @(Get-ChildItem $projects -Directory -ErrorAction SilentlyContinue |
   ForEach-Object { Join-Path $_.FullName 'Plugins\LiveUnrealViewport' } | Where-Object { Test-Path $_ })
-$done = "$ProductName $version is installed.`n`nStart Unreal Editor $UeVersion with your project and Maya $MayaVersion, " +
+$done = "$ProductName $version is installed.`n`nStart Unreal Editor $UeVersion with your project and Maya ($($autoLoadVersions -join ', ')), " +
   "then in Maya open Live Unreal > Live Panel..., choose the editor and the viewport, and press Start Live.`n`n" +
   "User guide: Live Unreal > Help in Maya, or $InstallDir\user-guide.md"
 if ($copies) {

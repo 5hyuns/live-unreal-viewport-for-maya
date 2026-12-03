@@ -10,15 +10,18 @@
 #     tests/gui/install_check.py checks the plug-in loads by itself, has the
 #     installed version and connects
 #  4. uninstalls and checks everything is gone and the other preference stays
-#   tools/check-installer.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore]
+#   tools/check-installer.ps1 [-Device VirtualDeviceDx11|VirtualDeviceGLCore] [-MayaLocation <Maya folder>]
+# -MayaLocation picks the Maya that runs step 3 (default Maya 2026).
 # Results in build/installer-check/. Exit code 0 on a pass.
 param(
   [string]$Device = 'VirtualDeviceDx11',
-  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [string]$MayaLocation = '',  # Maya 2022, 2024 or 2026 (the default); see tools/maya-version.ps1
   [string]$UnrealLocation = 'C:\Program Files\Epic Games\UE_5.4'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-version.ps1')
+$mayaTarget = Resolve-Maya -MayaLocation $MayaLocation -Repo $repo -Config 'Release'
 $setup = Join-Path $repo 'build\installer\LiveUnrealViewport-Setup.exe'
 if (-not (Test-Path $setup)) { throw "no installer (run tools/make-installer.ps1)" }
 $root = Join-Path $repo 'build\installer-check'
@@ -31,9 +34,14 @@ $out = Join-Path $root 'out'
 $gui = Join-Path $repo 'maya\liveUnrealViewport\tests\gui'
 
 Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $extract, $engine, "$mayaApp\2026\prefs", $prog, $out | Out-Null
+# The installer turns auto-load on in every supported Maya installed here;
+# the Maya that runs the check keeps a preference of its own as well.
+$checkVersion = $mayaTarget.Version
+$installedMaya = @($LuvMayaVersions | Where-Object { Test-Path (Join-Path (Get-MayaLocation $_) 'bin\maya.exe') })
+New-Item -ItemType Directory -Force $extract, $engine, "$mayaApp\$checkVersion\prefs", $prog, $out | Out-Null
 $otherPref = 'evalDeferred("autoLoadPlugin(\"\", \"modelingToolkit\", \"modelingToolkit\")");'
-Set-Content "$mayaApp\2026\prefs\pluginPrefs.mel" @('//Maya Preference 2026 (Release 1)', '//', '//', $otherPref) -Encoding ascii
+Set-Content "$mayaApp\$checkVersion\prefs\pluginPrefs.mel" @("//Maya Preference $checkVersion (Release 1)", '//', '//', $otherPref) -Encoding ascii
+function Get-Prefs([string]$version) { $f = "$mayaApp\$version\prefs\pluginPrefs.mel"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
 
 $checks = [ordered]@{}
 function Check([string]$name, $value) { $checks[$name] = [bool]$value }
@@ -50,11 +58,16 @@ Check 'reinstall exit code 0' ($LASTEXITCODE -eq 0)
 
 $plugin = Join-Path $engine 'Engine\Plugins\Marketplace\LiveUnrealViewport'
 $module = Join-Path $mayaApp 'modules\LiveUnrealViewport'
-$prefs = Get-Content "$mayaApp\2026\prefs\pluginPrefs.mel"
+$prefs = Get-Prefs $checkVersion
 Check 'UE plugin installed' (Test-Path "$plugin\Binaries\Win64\UnrealEditor-LiveUnrealViewportEditor.dll")
 Check 'UE plugin enabled by default' ((Get-Content "$plugin\LiveUnrealViewport.uplugin" -Raw | ConvertFrom-Json).EnabledByDefault -eq $true)
-Check 'Maya module installed' ((Test-Path "$mayaApp\modules\LiveUnrealViewport.mod") -and (Test-Path "$module\plug-ins\liveUnrealViewport.mll"))
-Check 'auto-load preference once' (@($prefs | Where-Object { $_ -match '\\"liveUnrealViewport\\"' }).Count -eq 1)
+Check 'Maya module installed' (Test-Path "$mayaApp\modules\LiveUnrealViewport.mod")
+foreach ($ver in $LuvMayaVersions) {
+  Check "Maya $ver plug-in installed" ((Test-Path "$module\plug-ins\$ver\liveUnrealViewport.mll") -and (Test-Path "$module\plug-ins\$ver\shaders\luvComposite.fx"))
+}
+foreach ($ver in $installedMaya) {
+  Check "auto-load preference once in Maya $ver" (@(Get-Prefs $ver | Where-Object { $_ -match '\\"liveUnrealViewport\\"' }).Count -eq 1)
+}
 Check 'other preference kept' ($prefs -contains $otherPref)
 Check 'guide, notices, uninstaller, manifest' ((Test-Path "$prog\user-guide.md") -and (Test-Path "$prog\THIRD_PARTY_NOTICES.txt") -and
   (Test-Path "$prog\uninstall.ps1") -and (Test-Path "$prog\install.json"))
@@ -94,7 +107,7 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
-  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') `
+  $maya = Start-Process -FilePath (Join-Path $mayaTarget.Location 'bin\maya.exe') `
     -ArgumentList @('-script', "`"$(Join-Path $gui 'run_gui_script.mel')`"", '-log', "`"$(Join-Path $root 'maya.log')`"") -PassThru
   if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; 'Maya did not finish within 10 minutes' }
 }
@@ -113,10 +126,12 @@ Start-Sleep -Seconds 2  # Maya and UE release the files
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$prog\uninstall.ps1" -Uninstall -Quiet -InstallDir $prog | Out-File (Join-Path $root 'uninstall.log')
 Check 'uninstall exit code 0' ($LASTEXITCODE -eq 0)
 Start-Sleep -Seconds 5  # the install folder goes after the script exits
-$prefs = Get-Content "$mayaApp\2026\prefs\pluginPrefs.mel"
+$prefs = Get-Prefs $checkVersion
 Check 'UE plugin removed' (-not (Test-Path $plugin))
 Check 'Maya module removed' (-not (Test-Path $module) -and -not (Test-Path "$mayaApp\modules\LiveUnrealViewport.mod"))
-Check 'auto-load preference removed' (-not ($prefs | Where-Object { $_ -match '\\"liveUnrealViewport\\"' }))
+foreach ($ver in $installedMaya) {
+  Check "auto-load preference removed in Maya $ver" (-not (Get-Prefs $ver | Where-Object { $_ -match '\\"liveUnrealViewport\\"' }))
+}
 Check 'other preference still kept' ($prefs -contains $otherPref)
 Check 'install folder removed' (-not (Test-Path $prog))
 
