@@ -7,10 +7,9 @@
 // signals its fence and stores the value for that pair, so UE knows when it
 // may write the pair again.
 //
-// UE duplicates the handles of a shared set into Maya once. Maya keeps them
-// open while that set is current, also across a disconnect: when this Maya
-// connects to the same editor again, UE may go on with the same set, and
-// its handle numbers are then still Maya's own.
+// UE duplicates the handles of a shared set into Maya once. Maya claims the
+// set it uses (2.13) and keeps its handles open until another set replaces
+// it; UE closes the handles of every set Maya never claimed.
 //
 // Main thread only.
 #pragma once
@@ -36,8 +35,9 @@ public:
     void advertise(luv::protocol::ControlBlock* control);
 
     // Copies the slot's pair into the two textures (same size, BGRA8 and
-    // R32F). False when the pair cannot be read; the shared path is then off
-    // for this connection and later slots come through the CPU again.
+    // R32F). False when the pair is not copied: while UE is replacing its set
+    // the frame is skipped; when a set cannot be opened the shared path is
+    // off for this connection and later slots come through the CPU again.
     bool copy(luv::protocol::ControlBlock* control, const luv::ipc::SlotView& slot, MHWRender::MTexture* color,
               MHWRender::MTexture* depth);
 
@@ -57,10 +57,11 @@ private:
         uint64_t mayaFence = 0;
         uint64_t mayaValue = 0;
         bool matches(const luv::protocol::ControlBlock& control) const;
-        void take(const luv::protocol::ControlBlock& control);
+        void take(const luv::protocol::ControlBlock& control, uint32_t setGen);
         void close();
     };
-    bool open(luv::protocol::ControlBlock* control);
+    enum class OpenResult { Opened, NotNow, Failed };
+    OpenResult open(luv::protocol::ControlBlock* control);
     void turnOff(luv::protocol::ControlBlock* control, const MString& why);
 
     Impl* impl_;

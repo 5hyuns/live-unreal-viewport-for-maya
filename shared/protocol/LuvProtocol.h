@@ -42,13 +42,19 @@ using u64 = std::uint64_t;
 // position, rotation and projection only. 2.11: no view options: UE renders
 // with its level's own effects and exposure. 2.12: the control block names
 // the connected client application and its version (shown by UE); an empty
-// name means Maya.
+// name means Maya. 2.13: every client (also the same process connecting
+// again, told by connectSerial) gets a response region of its own;
+// shared GPU sets are claimed by Maya (gpuClaim), and UE closes the handles
+// of sets Maya never claimed; UE asks for a full update when Maya's scene
+// is gone from its world (FullSyncRequest).
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 12;
+inline constexpr u16 kVersionMinor = 13;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
 inline constexpr u32 kGpuTextures = 6;
+inline constexpr u32 kMayaGpuClaims = 2;            // ControlBlock::mayaGpu, 2.13
+inline constexpr u32 kGpuClaimRetired = 0x80000000u;  // ControlBlock::gpuClaim, 2.13
 
 constexpr u32 fourCC(char a, char b, char c, char d) {
     return u32(u8(a)) | (u32(u8(b)) << 8) | (u32(u8(c)) << 16) | (u32(u8(d)) << 24);
@@ -77,6 +83,11 @@ inline void atomicStore(T& field, T value) {
 template <class T>
 inline T atomicExchange(T& field, T value) {
     return std::atomic_ref<T>(field).exchange(value, std::memory_order_acq_rel);
+}
+// Stores desired when the field holds expected; true when it did.
+template <class T>
+inline bool atomicCompareExchange(T& field, T expected, T desired) {
+    return std::atomic_ref<T>(field).compare_exchange_strong(expected, desired, std::memory_order_acq_rel);
 }
 template <class T>
 inline T atomicIncrement(T& field) {
@@ -121,7 +132,8 @@ struct ControlBlock {
     u32 respBytes;
     u64 lastConsumedSeq;
     // GPU image sharing (1.6). Maya's side, written on connect.
-    u32 mayaGpu;          // 1 = Maya's viewport runs on Direct3D 11 and can open shared textures
+    u32 mayaGpu;          // 1 = Maya's viewport runs on Direct3D 11 and can open shared textures;
+                          // kMayaGpuClaims (2.13) = it also claims each set it uses (gpuClaim)
     u32 pad0;
     u64 mayaAdapterLuid;  // LUID of the adapter of Maya's device
     u64 mayaRelease[kGpuTextures];  // Maya fence value signaled after Maya copied each texture pair
@@ -144,7 +156,17 @@ struct ControlBlock {
     // when the client leaves. Empty = Maya (clients before 2.12).
     char clientName[32];     // e.g. "Maya", "Blender"
     char clientVersion[32];  // e.g. "2026", "5.3.0"
-    u8 reserved[4096 - 248 - 576 - 64];
+    // Ownership of the current shared set's handles in Maya (2.13). Maya
+    // claims set gpuGen by compare-exchanging the value it read for gpuGen;
+    // UE, before it replaces or drops a set, exchanges in
+    // kGpuClaimRetired | gen. A set Maya claimed is Maya's to close; UE
+    // closes the handles of a set that was retired unclaimed.
+    u32 gpuClaim;
+    // Bumped by the client on every connect, before it stores its process id
+    // (2.13): a client that leaves and connects again before UE noticed is
+    // still a new client to UE.
+    u32 connectSerial;
+    u8 reserved[4096 - 248 - 576 - 64 - 8];
 };
 static_assert(sizeof(ControlBlock) == 4096);
 static_assert(offsetof(ControlBlock, mayaGpu) == 56);
@@ -154,6 +176,7 @@ static_assert(offsetof(ControlBlock, projectName) == 248);
 static_assert(offsetof(ControlBlock, projectFile) == 312);
 static_assert(offsetof(ControlBlock, clientName) == 824);
 static_assert(offsetof(ControlBlock, clientVersion) == 856);
+static_assert(offsetof(ControlBlock, gpuClaim) == 888);
 static_assert(offsetof(ControlBlock, heartbeat) == 24);
 static_assert(offsetof(ControlBlock, reqGen) == 32);
 static_assert(offsetof(ControlBlock, lastConsumedSeq) == 48);
@@ -224,6 +247,7 @@ enum class RecordType : u16 {
     LevelActorPick = 0x8D,      // 2.8
     LevelActorPickDone = 0x8E,  // 2.8
     LevelActorsSaved = 0x8F,    // 2.9
+    FullSyncRequest = 0x90,     // 2.13
 };
 
 enum class UpAxis : u32 { Y = 0, Z = 1 };
@@ -728,6 +752,15 @@ struct LevelActorsSavedEvent {
 };
 static_assert(sizeof(LevelActorsSavedEvent) == 48);
 
+// UE lost the client's scene (another level was opened in the editor, or the
+// root actor was deleted) and wants a full update. Added in 2.13.
+struct FullSyncRequestEvent {
+    static constexpr RecordType kType = RecordType::FullSyncRequest;
+    RecordHeader header;
+    u64 reserved;
+};
+static_assert(sizeof(FullSyncRequestEvent) == 16);
+
 struct NodeErrorEvent {
     static constexpr RecordType kType = RecordType::NodeError;
     RecordHeader header;
@@ -750,8 +783,8 @@ struct LogEvent {
 static_assert(sizeof(LogEvent) == 24);
 
 // Byte size of one image slot (color plane followed by depth plane).
-constexpr u32 slotBytes(u32 colorPitch, u32 depthPitch, u32 height) {
-    return alignUp(colorPitch * height + depthPitch * height, 256);
+constexpr u64 slotBytes(u64 colorPitch, u64 depthPitch, u64 height) {
+    return (colorPitch * height + depthPitch * height + 255) & ~u64(255);
 }
 
 // ---------------------------------------------------------------------------

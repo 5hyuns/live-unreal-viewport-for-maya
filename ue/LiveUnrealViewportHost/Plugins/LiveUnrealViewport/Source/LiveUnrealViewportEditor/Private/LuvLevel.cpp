@@ -4,6 +4,10 @@
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "FileHelpers.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Docking/TabManager.h"
+#include "GenericPlatform/GenericWindow.h"
+#include "Widgets/SWindow.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 
@@ -11,6 +15,23 @@ namespace LuvLevel
 {
 namespace
 {
+// UE usually sits behind Maya: its save prompt would wait there unseen.
+void BringEditorToFront()
+{
+	if (!FSlateApplication::IsInitialized())
+	{
+		return;
+	}
+	if (TSharedPtr<SWindow> Root = FGlobalTabmanager::Get()->GetRootWindow())
+	{
+		Root->BringToFront(true);
+		if (TSharedPtr<FGenericWindow> Native = Root->GetNativeWindow())
+		{
+			Native->HACK_ForceToFront();
+		}
+	}
+}
+
 FString StripObjectName(const FString& Path)
 {
 	FString Name = Path.TrimStartAndEnd();
@@ -75,6 +96,13 @@ FLuvLevelResult Load(const FString& Path, UWorld* Current, TFunctionRef<void()> 
 	const bool bPromptUserToSave = true;
 	const bool bSaveMapPackages = true;
 	const bool bSaveContentPackages = true;
+	TArray<UPackage*> Dirty;
+	FEditorFileUtils::GetDirtyWorldPackages(Dirty);
+	FEditorFileUtils::GetDirtyContentPackages(Dirty);
+	if (Dirty.Num() > 0)
+	{
+		BringEditorToFront();
+	}
 	if (!FEditorFileUtils::SaveDirtyPackages(bPromptUserToSave, bSaveMapPackages, bSaveContentPackages))
 	{
 		Result.Message = FString::Printf(TEXT("opening level %s was cancelled"), *PackageName);

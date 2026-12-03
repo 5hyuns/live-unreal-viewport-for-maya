@@ -118,8 +118,9 @@ class LiveModel(object):
         panels = self.live_panels()
         for panel in panels:
             luv_menu.use_in_panel(panel, on=False)
-        if self.connected():
-            luv_menu.disconnect()
+        # Also when UE already went away: disconnecting puts Maya's own
+        # settings back.
+        luv_menu.disconnect()
         return panels
 
     def status_text(self):
@@ -231,6 +232,19 @@ def show():
     _window.raise_()
     _window.activateWindow()
     return _window
+
+
+def close():
+    """Closes the window (its timer and Maya jobs stop) and forgets it: the
+    plug-in calls this when it unloads."""
+    global _window
+    if _window is not None:
+        try:
+            _window.close()
+            _window.deleteLater()
+        except RuntimeError:  # the Qt object is already gone
+            pass
+    _window = None
 
 
 def _on_level_picked(path):

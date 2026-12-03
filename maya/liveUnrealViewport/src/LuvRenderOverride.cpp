@@ -300,9 +300,14 @@ public:
             width_ = slot.width;
             height_ = slot.height;
         }
+        const bool fresh = !colorTex_ || !depthTex_;
         if (!colorTex_) colorTex_ = updateTexture(textures, nullptr, "luvUeColor", kB8G8R8A8, nullptr, width_ * 4);
         if (!depthTex_) depthTex_ = updateTexture(textures, nullptr, "luvUeDepth", kR32_FLOAT, nullptr, width_ * 4);
-        if (!gpuReceive().copy(control, slot, colorTex_, depthTex_)) return false;
+        if (!gpuReceive().copy(control, slot, colorTex_, depthTex_)) {
+            // Textures made for this frame hold nothing yet: not shown.
+            if (fresh) releaseTextures();
+            return false;
+        }
         ensureShader();
         bindParameters();
         return true;
@@ -942,14 +947,16 @@ void LuvRenderOverride::sendInteractive(ipc::ClientSession& session, const MFram
 // A playblast frame waits for UE to take the previous request, sends this
 // frame as Deterministic | Playblast and waits for UE's image of it, so every
 // playblast image carries its own frame. Both waits go on while UE is alive
-// and its heartbeat moves; a heartbeat standing still for kStallLimit ends
-// the wait with a warning. After that, frames do not wait: they are sent
+// and its heartbeat moves; a heartbeat standing still for kStallLimit, or no
+// frame for kFrameLimit while UE reports no busy reason (its editor held by a
+// dialog), ends the wait with a warning. After that, frames do not wait: they are sent
 // only when UE has taken the previous request, and the image shown is UE's
 // last one. Once UE publishes the frame it did not answer in time, frames
 // wait again.
 void LuvRenderOverride::sendPlayblastFrame(ipc::ClientSession& session, const MFrameContext& frame) {
     using Outcome = ipc::ClientSession::WaitOutcome;
     constexpr auto kStallLimit = std::chrono::seconds(2);
+    constexpr auto kFrameLimit = std::chrono::seconds(30);
     if (ueUnresponsive_) {
         const ipc::SlotView latest = session.acquireLatest();
         if (latest && latest.seq >= unansweredSeq_) {
@@ -977,7 +984,7 @@ void LuvRenderOverride::sendPlayblastFrame(ipc::ClientSession& session, const MF
         playblastCamera_ = camera;
         if (!wait) return;
         ipc::SlotView slot;
-        outcome = session.waitForFrame(seq, slot, kStallLimit);
+        outcome = session.waitForFrame(seq, slot, kStallLimit, kFrameLimit);
     }
     if (outcome == Outcome::Timeout) {
         ueUnresponsive_ = true;

@@ -10,6 +10,7 @@
 
 #include "LuvAssetPick.h"
 #include "LuvCameraPull.h"
+#include "LuvConnection.h"
 #include "LuvLevelActorNode.h"
 #include "LuvLevelPick.h"
 #include "LuvLevelSave.h"
@@ -60,6 +61,12 @@ void readUeEvents(ipc::ClientSession& client) {
     client.readEvents([&](const RecordReader& rd, const RecordView& rv) {
         if (const auto* e = rv.as<TopologyRequestEvent>()) {
             tracker.requestTopology(e->id);
+        } else if (rv.as<FullSyncRequestEvent>()) {
+            // UE lost the scene (another level opened there): send all of it.
+            if (!tracker.fullSyncPending()) {
+                tracker.requestFullSync();
+                LuvConnection::get().redrawAfter(std::chrono::milliseconds(0));
+            }
         } else if (const auto* pick = rv.as<MaterialPickedEvent>()) {
             std::string_view path;
             if (rd.string(pick->materialPath, path) && !path.empty())

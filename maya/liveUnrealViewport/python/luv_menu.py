@@ -352,3 +352,7 @@ def remove():
     import sys
     if "luv_material_sync" in sys.modules:
         sys.modules["luv_material_sync"].uninstall()
+    # Open windows would go on calling the plug-in's command after it unloads.
+    for name in ("luv_panel", "luv_materials"):
+        if name in sys.modules:
+            sys.modules[name].close()

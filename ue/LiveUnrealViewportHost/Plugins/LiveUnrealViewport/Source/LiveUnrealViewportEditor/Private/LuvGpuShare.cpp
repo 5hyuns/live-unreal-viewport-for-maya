@@ -35,6 +35,40 @@ uint64 ShareInto(ID3D12Device* Device, ID3D12DeviceChild* Object, HANDLE TargetP
 	CloseHandle(Local);
 	return bOk ? uint64(reinterpret_cast<uintptr_t>(Remote)) : 0;
 }
+
+// Closes handles this process duplicated into the target process.
+void CloseRemote(HANDLE TargetProcess, const TArray<uint64>& Handles)
+{
+	for (const uint64 Handle : Handles)
+	{
+		if (Handle != 0)
+		{
+			DuplicateHandle(TargetProcess, reinterpret_cast<HANDLE>(uintptr_t(Handle)), nullptr, nullptr, 0, 0, DUPLICATE_CLOSE_SOURCE);
+		}
+	}
+}
+
+void CloseRemote(uint32 Pid, const TArray<uint64>& Handles)
+{
+	if (Handles.Num() == 0)
+	{
+		return;
+	}
+	if (HANDLE Process = OpenProcess(PROCESS_DUP_HANDLE, 0, Pid))
+	{
+		CloseRemote(Process, Handles);
+		CloseHandle(Process);
+	}
+}
+
+// Set numbers are unique in this editor, so Maya never mistakes a new set
+// for one it claimed before.
+uint32 NextSetGen()
+{
+	static uint32 Counter = 0;
+	Counter = (Counter + 1) & ~kGpuClaimRetired;
+	return Counter == 0 ? ++Counter : Counter;
+}
 }  // namespace
 
 FLuvGpuShare::FLuvGpuShare(luv::ipc::ServerSession& InServer) : Server(InServer)
@@ -54,7 +88,8 @@ bool FLuvGpuShare::Available()
 	}
 	ControlBlock* Control = Server.control();
 	const uint32 MayaPid = Control ? luv::ipc::atomicLoad(Control->mayaPid) : 0;
-	if (MayaPid == 0 || Control->mayaGpu != 1)
+	const uint32 MayaGpu = Control ? luv::ipc::atomicLoad(Control->mayaGpu) : 0;
+	if (MayaPid == 0 || (MayaGpu != 1 && MayaGpu != kMayaGpuClaims))
 	{
 		return false;
 	}
@@ -75,7 +110,8 @@ int32 FLuvGpuShare::AcquirePair(FIntPoint Size, TFunctionRef<bool(int32)> InFlig
 	}
 	ControlBlock* Control = Server.control();
 	const uint32 MayaPid = luv::ipc::atomicLoad(Control->mayaPid);
-	if (Size != BuiltSize || MayaPid != BuiltPid || !UeFence)
+	const uint32 Attach = Server.attachCount();
+	if (Size != BuiltSize || MayaPid != BuiltPid || Attach != BuiltAttach || !UeFence)
 	{
 		// Frames still on the GPU use the old set; rebuild once they are out.
 		for (int32 Pair = 0; Pair < int32(kGpuTextures); ++Pair)
@@ -89,6 +125,7 @@ int32 FLuvGpuShare::AcquirePair(FIntPoint Size, TFunctionRef<bool(int32)> InFlig
 		{
 			return INDEX_NONE;
 		}
+		BuiltAttach = Attach;
 	}
 	const uint64 MayaDone = MayaFence->GetCompletedValue();
 	for (int32 Pair = 0; Pair < int32(kGpuTextures); ++Pair)
@@ -139,6 +176,7 @@ bool FLuvGpuShare::Rebuild(FIntPoint Size, uint32 MayaPid)
 	}
 
 	bool bOk = true;
+	TArray<uint64> Duplicated;  // every handle put into Maya by this attempt
 	uint64 ColorHandles[kGpuTextures] = {};
 	uint64 DepthHandles[kGpuTextures] = {};
 	for (int32 Pair = 0; Pair < int32(kGpuTextures) && bOk; ++Pair)
@@ -166,6 +204,7 @@ bool FLuvGpuShare::Rebuild(FIntPoint Size, uint32 MayaPid)
 				break;
 			}
 			const uint64 Handle = ShareInto(Device, Resource, MayaProcess);
+			Duplicated.Add(Handle);
 			if (Handle == 0)
 			{
 				bOk = false;
@@ -196,10 +235,17 @@ bool FLuvGpuShare::Rebuild(FIntPoint Size, uint32 MayaPid)
 		{
 			UeFenceHandle = ShareInto(Device, NewUeFence, MayaProcess);
 			MayaFenceHandle = ShareInto(Device, NewMayaFence, MayaProcess);
+			Duplicated.Add(UeFenceHandle);
+			Duplicated.Add(MayaFenceHandle);
 			bOk = UeFenceHandle != 0 && MayaFenceHandle != 0;
 			UeFence = NewUeFence;
 			MayaFence = NewMayaFence;
 		}
+	}
+	if (!bOk)
+	{
+		// Never published, so Maya cannot hold any of them.
+		CloseRemote(MayaProcess, Duplicated);
 	}
 	CloseHandle(MayaProcess);
 	if (!bOk)
@@ -222,7 +268,9 @@ bool FLuvGpuShare::Rebuild(FIntPoint Size, uint32 MayaPid)
 	Control->gpuWidth = uint32(Size.X);
 	Control->gpuHeight = uint32(Size.Y);
 	Control->gpuPid = MayaPid;
-	Gen = Gen + 1 == 0 ? 1 : Gen + 1;
+	Gen = NextSetGen();
+	RemoteHandles = MoveTemp(Duplicated);
+	bMayaClaims = luv::ipc::atomicLoad(Control->mayaGpu) == kMayaGpuClaims;
 	luv::ipc::atomicStore(Control->gpuGen, Gen);
 	BuiltSize = Size;
 	BuiltPid = MayaPid;
@@ -231,8 +279,27 @@ bool FLuvGpuShare::Rebuild(FIntPoint Size, uint32 MayaPid)
 	return true;
 }
 
+void FLuvGpuShare::RetireSet()
+{
+	ControlBlock* Control = Server.control();
+	if (Gen == 0 || RemoteHandles.Num() == 0 || !Control)
+	{
+		RemoteHandles.Reset();
+		return;
+	}
+	// Maya claims with a compare-exchange on gpuClaim: after this exchange it
+	// can no longer claim the set, and the old value tells whether it did.
+	const uint32 Previous = luv::ipc::atomicExchange(Control->gpuClaim, kGpuClaimRetired | Gen);
+	if (bMayaClaims && Previous != Gen)
+	{
+		CloseRemote(BuiltPid, RemoteHandles);
+	}
+	RemoteHandles.Reset();
+}
+
 void FLuvGpuShare::Release()
 {
+	RetireSet();
 	for (FPair& Pair : Pairs)
 	{
 		Pair.Color.SafeRelease();

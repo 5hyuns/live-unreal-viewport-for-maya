@@ -279,6 +279,9 @@ void LuvConnection::redrawOnIdle() {
     LuvConnection& self = get();
     self.refreshQueued_ = false;
     if (idle::unloaded()) return;  // queued before the plug-in was unloaded
+    // UE went away: the session ends here, on the main thread, so Maya's
+    // playback and deformer settings come back without a user action.
+    if (self.client_ && (!self.serverAlive_ || self.client_->serverDied())) self.disconnect();
     if (MConditionMessage::getConditionState("playblasting") || self.redrawPanel_.length() == 0) return;
     M3dView view;
     if (M3dView::getM3dViewFromModelPanel(self.redrawPanel_, view) != MS::kSuccess) return;

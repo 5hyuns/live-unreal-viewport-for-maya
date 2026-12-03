@@ -489,6 +489,30 @@ class ThroughFakeUe(unittest.TestCase):
         self.assertEqual(out.count("topology id %d " % m), 2, out)
         self.assertNotIn("bad", err)
 
+    def test_ue_losing_the_scene_brings_a_full_sync(self):
+        _, shape = make_cube()
+        self.start("--lose-scene-after", "1")
+        first = through_file(debugSend=True)
+        self.assertTrue(first.full_sync)
+        m = first.id_of("boxShape")
+        cmds.move(0.0, 1.0, 0.0, shape + ".vtx[2]", relative=True)
+        # UE lost the scene after the first request and asks for all of it:
+        # the next request (or one soon after) carries everything again.
+        answer = None
+        for _ in range(40):
+            r = through_file(debugSend=True)
+            if r.full_sync:
+                answer = r
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(answer, "no full sync after UE lost the scene")
+        self.assertIn(m, answer.topologies)
+
+        out, err = self.finish()
+        self.assertEqual(out.count("scene lost"), 1, out)
+        self.assertEqual(out.count("full sync after the lost scene"), 1, out)
+        self.assertNotIn("bad", err)
+
     def test_large_mesh_grows_the_request_region(self):
         plane = cmds.polyPlane(name="big", sx=547, sy=547, constructionHistory=False)[0]
         shape = cmds.listRelatives(plane, shapes=True, fullPath=True)[0]

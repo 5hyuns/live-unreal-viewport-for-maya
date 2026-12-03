@@ -1,3 +1,4 @@
+#include "Editor.h"
 #include "Framework/Docking/TabManager.h"
 #include "LuvIpcInclude.h"
 #include "LuvLog.h"
@@ -29,6 +30,9 @@ public:
 
 		Session = MakeUnique<FLuvSession>();
 		Session->Start();
+		// Closing the editor: the session ends while the editor world and
+		// Slate are still up (module shutdown comes after both are gone).
+		ShutdownHandle = FEditorDelegates::OnShutdownPostPackagesSaved.AddRaw(this, &FLiveUnrealViewportEditorModule::StopSession);
 
 		FGlobalTabmanager::Get()
 			->RegisterNomadTabSpawner(StatusTabId,
@@ -40,10 +44,17 @@ public:
 
 	virtual void ShutdownModule() override
 	{
+		FEditorDelegates::OnShutdownPostPackagesSaved.Remove(ShutdownHandle);
 		if (FSlateApplication::IsInitialized())
 		{
 			FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(StatusTabId);
 		}
+		StopSession();
+	}
+
+private:
+	void StopSession()
+	{
 		if (Session)
 		{
 			Session->Stop();
@@ -51,7 +62,6 @@ public:
 		}
 	}
 
-private:
 	TSharedRef<SDockTab> SpawnStatusTab(const FSpawnTabArgs& Args)
 	{
 		return SNew(SDockTab)
@@ -95,6 +105,7 @@ private:
 	}
 
 	TUniquePtr<FLuvSession> Session;
+	FDelegateHandle ShutdownHandle;
 };
 
 #undef LOCTEXT_NAMESPACE

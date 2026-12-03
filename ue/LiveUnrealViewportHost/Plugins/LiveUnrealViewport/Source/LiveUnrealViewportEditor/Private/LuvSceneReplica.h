@@ -28,6 +28,9 @@ public:
 	{
 		// Meshes whose frame arrived for a topology this side does not hold.
 		TArray<uint64> TopologyWanted;
+		// The client's scene was gone from the world (another level opened,
+		// or the root actor deleted): the client should send all of it again.
+		bool bFullSyncWanted = false;
 		// Records that named a node this side does not know.
 		int32 UnknownIds = 0;
 		// Mesh and material slot records that failed the protocol checks (dropped).
@@ -152,6 +155,9 @@ private:
 	void AssignMaterials();
 
 	TObjectPtr<ALiveUnrealViewportRoot> Root = nullptr;
+	// The client's nodes were dropped with their world or root; cleared by
+	// the client's next full update.
+	bool bSceneLost = false;
 	TMap<uint64, FNode> Nodes;
 	// The material of each Maya shading group.
 	FLuvMaterialSlots Materials;

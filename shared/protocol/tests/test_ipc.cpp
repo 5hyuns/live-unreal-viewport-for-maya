@@ -250,7 +250,7 @@ TEST_CASE("ipc: a stale region size does not shorten the client's view") {
     REQUIRE(server.ensureResponse(512, 256));
     tools::drawFakeFrame(server.writeSlot());
     server.publish(7);
-    server.control()->respBytes = ipc::responseRegionBytes(16, 16, ipc::kDefaultEventBytes);  // a smaller region's size
+    server.control()->respBytes = u32(ipc::responseRegionBytes(16, 16, ipc::kDefaultEventBytes));  // a smaller region's size
 
     ipc::SlotView s = client.acquireLatest();
     REQUIRE(s);
@@ -422,8 +422,8 @@ TEST_CASE("ipc: the client names itself; a client without a name is Maya") {
     CHECK(servers[0].clientName == "Blender");
     CHECK(servers[0].clientVersion == "5.3.0");
 
-    // The server clears the name when the client leaves, so a client that
-    // writes none (a Maya before 2.12) is not shown with the last one's name.
+    // The name goes when the client leaves, so a client that writes none
+    // (a Maya before 2.12) is not shown with the last one's name.
     blender.disconnect();
     CHECK(server.waitForRequest(50) == ipc::WaitResult::PeerDied);
     CHECK(server.control()->clientName[0] == '\0');
@@ -437,4 +437,118 @@ TEST_CASE("ipc: the client names itself; a client without a name is Maya") {
     CHECK(ipc::clientDisplayName("Maya", "2026") == "Maya 2026");
     CHECK(ipc::clientDisplayName("", "2026") == "Maya 2026");
     CHECK(ipc::clientDisplayName("Blender", "") == "Blender");
+}
+
+namespace {
+// The client sends one empty request with this number; the server takes it.
+void sendAndTake(ipc::ClientSession& client, ipc::ServerSession& server, u64 seq) {
+    REQUIRE(client.tryAcquireSend(1000));
+    RecordWriter w = beginRequest(client.requestData(), client.requestCapacity());
+    REQUIRE(finishRequest(w, seq, 0));
+    client.submit();
+    REQUIRE(server.waitForRequest(1000) == ipc::WaitResult::Signaled);
+    std::vector<std::byte> buf;
+    REQUIRE(server.takeRequest(buf));
+}
+}  // namespace
+
+TEST_CASE("ipc: a client that connects again gets a region of its own and none of the earlier frames") {
+    std::wstring sfx = tools::uniqueSuffix(L"Again");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    {
+        ipc::ClientSession first;
+        REQUIRE(first.connect(sfx) == ipc::ConnectResult::Ok);
+        sendAndTake(first, server, 1);
+        REQUIRE(server.ensureResponse(64, 32));
+        tools::drawFakeFrame(server.writeSlot());
+        server.publish(5000);
+        REQUIRE(first.acquireLatest().seq == 5000);  // the first client holds a slot now
+        tools::drawFakeFrame(server.writeSlot());
+        server.publish(5001);  // left unread
+        first.disconnect();
+        CHECK(server.waitForRequest(50) == ipc::WaitResult::PeerDied);
+    }
+
+    ipc::ClientSession next;
+    REQUIRE(next.connect(sfx) == ipc::ConnectResult::Ok);
+    sendAndTake(next, server, 1);
+    CHECK_FALSE(next.acquireLatest());  // the earlier client's region is never read
+    REQUIRE(server.ensureResponse(64, 32));  // same size, but a new client: a new region
+    CHECK_FALSE(next.acquireLatest());       // its slots are empty
+
+    u32 held = 2;  // the slot the client holds before its first frame
+    for (u64 seq = 1; seq <= 8; ++seq) {
+        CHECK(server.writeSlot().index != held);
+        tools::drawFakeFrame(server.writeSlot());
+        server.publish(seq);
+        ipc::SlotView s = next.acquireLatest();
+        REQUIRE(s);
+        CHECK(s.seq == seq);
+        held = s.index;
+    }
+}
+
+TEST_CASE("ipc: dropping a client keeps a client that connected meanwhile") {
+    std::wstring sfx = tools::uniqueSuffix(L"Drop");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    sendAndTake(client, server, 1);
+    REQUIRE(server.connected());
+
+    // Another process wrote its name and id before UE dropped the first one.
+    ControlBlock* c = server.control();
+    ipc::copyText(c->clientName, sizeof c->clientName, "Next");
+    ipc::atomicStore(c->mayaPid, 0x7FFFFFF0u);
+    server.dropClient();
+    CHECK(c->mayaPid == 0x7FFFFFF0u);
+    CHECK(std::string(c->clientName) == "Next");
+    ipc::atomicStore(c->mayaPid, 0u);
+}
+
+TEST_CASE("ipc: an image too large for one region is refused") {
+    CHECK(ipc::responseRegionBytes(16384, 16384, ipc::kDefaultEventBytes) > 0xFFFFFFFFull);
+    std::wstring sfx = tools::uniqueSuffix(L"Huge");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    CHECK_FALSE(server.ensureResponse(16384, 16384));
+    CHECK_FALSE(server.ensureResponse(0, 16));
+    CHECK(server.ensureResponse(64, 64));
+}
+
+TEST_CASE("ipc: waiting for a frame ends when none comes while UE is alive and not busy") {
+    std::wstring sfx = tools::uniqueSuffix(L"NoFrame");
+    ipc::ServerSession server;
+    REQUIRE(server.start(sfx));
+    ipc::ClientSession client;
+    REQUIRE(client.connect(sfx) == ipc::ConnectResult::Ok);
+    sendAndTake(client, server, 1);
+
+    std::atomic<bool> stop{false};
+    std::thread beat([&] {
+        while (!stop) {
+            server.heartbeat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+    using ms = std::chrono::milliseconds;
+    ipc::SlotView s;
+    auto t0 = Clock::now();
+    CHECK(client.waitForFrame(1, s, ms(5000), ms(300)) == ipc::ClientSession::WaitOutcome::Timeout);
+    CHECK(Clock::now() - t0 < ms(3000));
+
+    // A busy UE (shader compile, level load) is waited for.
+    server.setBusy(BusyReason::ShaderCompile);
+    std::thread done([&] {
+        std::this_thread::sleep_for(ms(800));
+        server.setBusy(BusyReason::None);
+    });
+    t0 = Clock::now();
+    CHECK(client.waitForFrame(1, s, ms(5000), ms(300)) == ipc::ClientSession::WaitOutcome::Timeout);
+    CHECK(Clock::now() - t0 >= ms(1000));
+    done.join();
+    stop = true;
+    beat.join();
 }

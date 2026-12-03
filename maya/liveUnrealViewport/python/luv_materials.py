@@ -244,6 +244,19 @@ _window = None
 _texture_target = []
 
 
+def close():
+    """Closes the window (its timer and Maya jobs stop) and forgets it: the
+    plug-in calls this when it unloads."""
+    global _window
+    if _window is not None:
+        try:
+            _window.close()
+            _window.deleteLater()
+        except RuntimeError:  # the Qt object is already gone
+            pass
+    _window = None
+
+
 def _on_texture_picked(path):
     """Called with the texture chosen in UE's asset picker."""
     if not _texture_target:

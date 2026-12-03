@@ -60,10 +60,10 @@ bool LuvGpuReceive::KeptSet::matches(const ControlBlock& control) const {
     return control.ueFenceHandle == ueFence && control.mayaFenceHandle == mayaFence;
 }
 
-void LuvGpuReceive::KeptSet::take(const ControlBlock& control) {
+void LuvGpuReceive::KeptSet::take(const ControlBlock& control, uint32_t setGen) {
     close();
     uePid = control.uePid;
-    gen = ipc::atomicLoad(control.gpuGen);
+    gen = setGen;
     for (uint32_t i = 0; i < kGpuTextures; ++i) {
         color[i] = control.colorHandle[i];
         depth[i] = control.depthHandle[i];
@@ -91,6 +91,8 @@ void LuvGpuReceive::reset() {
 void LuvGpuReceive::advertise(ControlBlock* control) {
     reset();
     if (!control) return;
+    // From 2.13 every connection gets a new set: the one kept is not used again.
+    if (control->versionMinor >= 13) kept_.close();
     uint32_t able = 0;
     MHWRender::MRenderer* renderer = MHWRender::MRenderer::theRenderer();
     if (renderer && (renderer->drawAPI() & MHWRender::kDirectX11) != 0) {
@@ -110,25 +112,49 @@ void LuvGpuReceive::advertise(ControlBlock* control) {
             }
         }
     }
+    // An editor from 2.13 on is told that Maya claims each set it uses.
+    if (able && control->versionMinor >= 13) able = kMayaGpuClaims;
     ipc::atomicStore(control->mayaGpu, able);
 }
 
-bool LuvGpuReceive::open(ControlBlock* control) {
+LuvGpuReceive::OpenResult LuvGpuReceive::open(ControlBlock* control) {
     Impl& d = *impl_;
     const uint32_t gen = ipc::atomicLoad(control->gpuGen);
     for (auto& t : d.color) t.Reset();
     for (auto& t : d.depth) t.Reset();
     d.mayaFence.Reset();
     d.mayaValue = 0;
-    d.openedGen = gen;
-    if (control->gpuPid != GetCurrentProcessId()) return false;
+    d.openedGen = 0;
+    // No set, or one UE is replacing: try again with a later frame.
+    if (gen == 0 || control->gpuPid != GetCurrentProcessId()) return OpenResult::NotNow;
 
-    // The handles were duplicated into this process for this set. A set this
-    // Maya opened before (an earlier connection to the same editor) comes
-    // with the same handle numbers: they are the kept ones, still open, and
-    // the fence goes on from the value Maya signaled last. Any other set
-    // replaces the kept one, whose handles are closed then.
-    if (!kept_.matches(*control)) kept_.take(*control);
+    // The handles were duplicated into this process for this set. The set
+    // Maya holds already comes with the same handle numbers, still open, and
+    // its fence goes on from the value Maya signaled last. Any other set
+    // replaces the kept one, whose handles are closed then. From 2.13 Maya
+    // claims a set before it takes its handles: a set UE retired unclaimed
+    // has had its handles closed by UE, and is never touched.
+    if (!kept_.matches(*control)) {
+        if (control->versionMinor >= 13) {
+            const uint32_t claim = ipc::atomicLoad(control->gpuClaim);
+            if (claim == (kGpuClaimRetired | gen)) return OpenResult::NotNow;
+            // The handle numbers are read before the claim and belong to set
+            // gen only if it is still current afterwards: UE writes the next
+            // set's numbers once it has retired this one.
+            KeptSet next;
+            next.take(*control, gen);
+            const bool current = ipc::atomicLoad(control->gpuGen) == gen;
+            if (!current || !ipc::atomicCompareExchange(control->gpuClaim, claim, gen)) {
+                next = KeptSet();  // not Maya's: never closed here
+                return OpenResult::NotNow;
+            }
+            kept_.close();
+            kept_ = next;
+        } else {
+            kept_.take(*control, gen);
+        }
+    }
+    d.openedGen = gen;
     d.mayaValue = kept_.mayaValue;
     bool ok = true;
     for (uint32_t i = 0; i < kGpuTextures; ++i) {
@@ -141,16 +167,20 @@ bool LuvGpuReceive::open(ControlBlock* control) {
     // waits on it; only Maya's own fence is opened.
     HANDLE mayaFence = asHandle(kept_.mayaFence);
     ok = ok && mayaFence && SUCCEEDED(d.device5->OpenSharedFence(mayaFence, IID_PPV_ARGS(&d.mayaFence)));
-    return ok;
+    return ok ? OpenResult::Opened : OpenResult::Failed;
 }
 
 bool LuvGpuReceive::copy(ControlBlock* control, const ipc::SlotView& slot, MHWRender::MTexture* color,
                          MHWRender::MTexture* depth) {
     Impl& d = *impl_;
     if (d.off || !d.context || !control || slot.gpuPair >= kGpuTextures) return false;
-    if (ipc::atomicLoad(control->gpuGen) != d.openedGen && !open(control)) {
-        turnOff(control, "cannot open UE's shared textures");
-        return false;
+    if (d.openedGen == 0 || ipc::atomicLoad(control->gpuGen) != d.openedGen) {
+        const OpenResult opened = open(control);
+        if (opened == OpenResult::NotNow) return false;
+        if (opened == OpenResult::Failed) {
+            turnOff(control, "cannot open UE's shared textures");
+            return false;
+        }
     }
     ComPtr<ID3D11Texture2D> dstColor = nativeTexture(color);
     ComPtr<ID3D11Texture2D> dstDepth = nativeTexture(depth);

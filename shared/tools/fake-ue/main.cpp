@@ -65,6 +65,11 @@
 //                   after the Kth request the actor is renamed to label (a
 //                   LevelActorInfo, pick id 0) or, with no label, deleted
 //                   (LevelActorRemoved), as UE tells a listing Maya
+//   --lose-scene-after K
+//                   after the Kth request every mesh is forgotten, as when
+//                   another level opens in UE: each later request is
+//                   answered with a FullSyncRequest event until a full sync
+//                   comes; prints "scene lost" and "full sync after the lost scene"
 //   --expect-lights SPEC
 //                   the lights (fake-maya's --lights format) a full sync must
 //                   carry, and every later Light must match; a difference is
@@ -200,6 +205,8 @@ int wmain(int argc, wchar_t** argv) {
     long long delayMs = args.num(L"--delay-ms", 0);
     long long busySeconds = args.num(L"--busy", 0);
     long long forgetAfter = args.num(L"--forget-topology-after", 0);
+    long long loseSceneAfter = args.num(L"--lose-scene-after", 0);
+    bool sceneLost = false;
     long long busyAfter = args.num(L"--busy-after", 0);
     long long stallAfter = args.num(L"--stall-after", 0);
     const std::string pickedPath = tools::narrow(args.str(L"--picked-path"));
@@ -542,6 +549,15 @@ int wmain(int argc, wchar_t** argv) {
         }
         for (const std::string& p : problems) fprintf(stderr, "fake-ue: %s\n", p.c_str());
         ++requestCount;
+        if (sceneLost && (h->flags & kRequestFullSync) != 0) {
+            sceneLost = false;
+            if (!quiet) printf("  full sync after the lost scene\n");
+        }
+        if (requestCount == loseSceneAfter) {
+            meshes.clear();
+            sceneLost = true;
+            if (!quiet) printf("  scene lost\n");
+        }
         if (requestCount == forgetAfter) {
             for (auto& [id, entry] : meshes) entry.topologyHash = 0;
             if (!quiet) printf("  forgot every topology\n");
@@ -552,7 +568,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!lastListFolder.empty() && listFolders.empty()) listFolders.push_back(lastListFolder);
             if (!quiet) printf("  material list changed\n");
         }
-        const bool anyEvents =
+        const bool anyEvents = sceneLost ||
             !wanted.empty() || !problems.empty() || !slots.empty() ||
             ((!picks.empty() || !assetPicks.empty()) && !pickedPath.empty()) || !listFolders.empty() ||
             !missingCaches.empty() || !actorImports.empty() || !nodeErrors.empty() || !movedNodes.empty() ||
@@ -733,6 +749,10 @@ int wmain(int argc, wchar_t** argv) {
                         }
                         w.end(e);
                     }
+                if (sceneLost) {
+                    auto* e = w.begin<FullSyncRequestEvent>();
+                    w.end(e);
+                }
                 for (u64 id : wanted) {
                     auto* e = w.begin<TopologyRequestEvent>();
                     if (e) e->id = id;
@@ -749,8 +769,9 @@ int wmain(int argc, wchar_t** argv) {
             });
         };
         if (width == 0 || height == 0) {  // nothing to render without a view
-            if (anyEvents && (server.responseHeader() || server.ensureResponse(64, 64)))
-                postEvents();
+            // The region of this client (a client that attached again gets a new one).
+            const ResponseHeader* rh = server.responseHeader();
+            if (anyEvents && server.ensureResponse(rh ? rh->width : 64, rh ? rh->height : 64)) postEvents();
             fflush(stdout);
             continue;
         }

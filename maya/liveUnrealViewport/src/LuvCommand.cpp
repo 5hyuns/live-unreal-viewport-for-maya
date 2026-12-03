@@ -352,6 +352,10 @@ MStatus LuvCommand::doIt(const MArgList& args) {
     }
     if (db.isFlagSet(kDisconnect[0])) {
         connection.disconnect();
+        // Nothing is sent any more: the scene callbacks go too (a recording
+        // test keeps them).
+        LuvSceneTracker& tracker = LuvSceneTracker::get();
+        if (tracker.active() && !tracker.recording()) tracker.stop();
         setResult(statusString());
         return MS::kSuccess;
     }
@@ -559,6 +563,9 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         MPlug(node, LuvSettingsNode::aLevelPath).setString(path);
         LuvSceneTracker& tracker = LuvSceneTracker::get();
         if (!tracker.active()) tracker.start();
+        // UE may ask to save its changes first: let it come to the front.
+        if (ipc::ClientSession* session = LuvConnection::get().session())
+            if (uint32_t pid = session->serverPid()) AllowSetForegroundWindow(pid);
         tracker.queueCommand(protocol::CommandKind::LoadLevel, 0, path.asUTF8());
         M3dView::scheduleRefreshAllViews();
         setResult(statusString());

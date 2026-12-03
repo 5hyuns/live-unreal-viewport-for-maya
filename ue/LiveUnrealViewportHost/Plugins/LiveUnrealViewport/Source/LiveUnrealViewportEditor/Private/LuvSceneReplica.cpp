@@ -264,8 +264,10 @@ bool FLuvSceneReplica::EnsureRoot(UWorld* World)
 	if (Nodes.Num() > 0)
 	{
 		UE_LOG(LogLiveUnrealViewport, Warning,
-			TEXT("The client's scene in UE was removed with the level; it comes back with the client's next full update."));
-		Nodes.Empty();
+			TEXT("The client's scene in UE was removed with the level or its root actor; the client is asked to send it again."));
+		// Engine actors placed in this world outlive a deleted root: remove them too.
+		DestroyNodes();
+		bSceneLost = true;
 	}
 	FActorSpawnParameters Params;
 	Params.Name = MakeUniqueObjectName(World->PersistentLevel, ALiveUnrealViewportRoot::StaticClass(), TEXT("LiveUnrealViewport"));
@@ -301,7 +303,9 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 	{
 		DestroyNodes();
 		Materials.Clear();
+		bSceneLost = false;
 	}
+	Out.bFullSyncWanted = bSceneLost;
 
 	bool bVisibilityChanged = false;
 	bool bMaterialsChanged = false;
@@ -525,6 +529,10 @@ void FLuvSceneReplica::Apply(UWorld* World, const std::byte* Request, uint32 Byt
 
 void FLuvSceneReplica::Upsert(uint64 Id, uint64 ParentId, uint32 Kind, uint32 Flags, const FString& Name)
 {
+	if (ParentId == Id)
+	{
+		ParentId = 0;  // a node cannot be its own parent: it goes under the root
+	}
 	FNode* Existing = Nodes.Find(Id);
 	if (Existing && Existing->Kind != Kind)
 	{
@@ -753,22 +761,39 @@ TArray<FLuvSceneReplica::FLevelActorNode> FLuvSceneReplica::LevelActorNodes() co
 
 void FLuvSceneReplica::Remove(uint64 Id)
 {
-	TArray<uint64> Children;
+	// The node and everything under it, gathered with one child map and no
+	// recursion: a parent cycle in the records cannot loop.
+	TMultiMap<uint64, uint64> ChildrenOf;
 	for (const TPair<uint64, FNode>& Pair : Nodes)
 	{
-		if (Pair.Value.ParentId == Id)
+		if (Pair.Value.ParentId != Pair.Key)
 		{
-			Children.Add(Pair.Key);
+			ChildrenOf.Add(Pair.Value.ParentId, Pair.Key);
 		}
 	}
-	for (uint64 Child : Children)
+	TArray<uint64> Pending = {Id};
+	TSet<uint64> Seen = {Id};
+	for (int32 Index = 0; Index < Pending.Num(); ++Index)
 	{
-		Remove(Child);
+		TArray<uint64> Children;
+		ChildrenOf.MultiFind(Pending[Index], Children);
+		for (const uint64 Child : Children)
+		{
+			bool bAlready = false;
+			Seen.Add(Child, &bAlready);
+			if (!bAlready)
+			{
+				Pending.Add(Child);
+			}
+		}
 	}
-	if (FNode* Node = Nodes.Find(Id))
+	for (int32 Index = Pending.Num() - 1; Index >= 0; --Index)
 	{
-		DestroyNode(*Node);
-		Nodes.Remove(Id);
+		if (FNode* Node = Nodes.Find(Pending[Index]))
+		{
+			DestroyNode(*Node);
+			Nodes.Remove(Pending[Index]);
+		}
 	}
 }
 
@@ -838,6 +863,7 @@ void FLuvSceneReplica::Clear()
 	DestroyNodes();
 	Materials.Clear();
 	CacheFiles.Empty();
+	bSceneLost = false;
 	if (IsValid(Root) && World)
 	{
 		World->DestroyActor(Root);

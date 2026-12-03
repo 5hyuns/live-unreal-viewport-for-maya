@@ -211,8 +211,10 @@ inline WaitResult waitEventOrPeer(HANDLE event, HANDLE peer, DWORD timeoutMs) {
     return WaitResult::Failed;
 }
 
-inline u32 responseRegionBytes(u32 width, u32 height, u32 eventBytes) {
-    u32 slot = slotBytes(width * 4, width * 4, height);
+// Bytes of a response region for this image size; above 4 GiB the size
+// cannot be described in the control block and ensureResponse refuses it.
+inline u64 responseRegionBytes(u32 width, u32 height, u32 eventBytes) {
+    u64 slot = slotBytes(u64(width) * 4, u64(width) * 4, height);
     return alignUp(sizeof(ResponseHeader), 256) + slot * kSlotCount + eventBytes;
 }
 
@@ -416,6 +418,9 @@ public:
     // empty for a Maya before 2.12. Read when the client attaches.
     const std::string& clientName() const { return clientName_; }
     const std::string& clientVersion() const { return clientVersion_; }
+    // Counts attached clients: changes whenever a client (also the same
+    // process again) attaches. Any thread.
+    u32 attachCount() const { return attachCount_.load(); }
     std::string clientDisplayName() const { return ipc::clientDisplayName(clientName_, clientVersion_); }
 
     void heartbeat() { atomicIncrement(control()->heartbeat); }
@@ -440,7 +445,14 @@ public:
     bool takeRequest(std::vector<std::byte>& out) {
         ControlBlock* c = control();
         u32 pid = atomicLoad(c->mayaPid);
-        if (pid != 0 && pid != clientPid_) attachClient(pid);
+        const u32 serial = atomicLoad(c->connectSerial);
+        if (pid != 0 && (pid != clientPid_ || serial != clientSerial_)) {
+            // The same process connecting again: its earlier session's events
+            // mean nothing to it, as for any new client.
+            if (pid == clientPid_) forgetEvents();
+            attachClient(pid);
+            clientSerial_ = serial;
+        }
         u32 gen = atomicLoad(c->reqGen);
         u32 bytes = atomicLoad(c->reqBytes);
         if (gen != requestGen_ || !request_) {
@@ -484,15 +496,20 @@ public:
         return response_ ? reinterpret_cast<const ResponseHeader*>(response_.data()) : nullptr;
     }
 
-    // Makes sure the response region matches the image size. A new size
-    // always creates a new generation. Call before writeSlot().
+    // Makes sure the response region matches the image size and the client.
+    // A new size, and every newly attached client, gets a new generation:
+    // a client starts with empty slots and the slot roles the header states.
+    // Call before writeSlot().
     bool ensureResponse(u32 width, u32 height) {
-        if (response_) {
+        const bool fresh = freshResponse_.exchange(false);
+        if (response_ && !fresh) {
             auto* h = reinterpret_cast<ResponseHeader*>(response_.data());
             if (h->width == width && h->height == height) return true;
         }
+        const u64 bytes = responseRegionBytes(width, height, kDefaultEventBytes);
+        if (width == 0 || height == 0 || bytes > 0xFFFFFFFFull) return false;
         std::lock_guard<std::mutex> lock(eventsMutex_);
-        u32 need = responseRegionBytes(width, height, kDefaultEventBytes);
+        const u32 need = u32(bytes);
         Mapping next;
         u32 gen = nextGeneration();
         if (!next.create(names_.response(currentPid(), gen), need)) return false;
@@ -504,7 +521,7 @@ public:
         h->depthFormat = u32(DepthFormat::R32F_LinearCm);
         h->colorPitch = width * 4;
         h->depthPitch = width * 4;
-        u32 slot = slotBytes(h->colorPitch, h->depthPitch, height);
+        u32 slot = u32(slotBytes(h->colorPitch, h->depthPitch, height));
         u32 first = alignUp(sizeof(ResponseHeader), 256);
         for (u32 i = 0; i < kSlotCount; ++i) h->slotOffset[i] = first + slot * i;
         h->firstEvent = first + slot * kSlotCount;
@@ -555,7 +572,11 @@ public:
     }
 
     // Forgets the client: process handle, request region, state back to Idle.
+    // The control block's client fields are cleared only while they still
+    // name the client dropped here: a client that connected meanwhile keeps
+    // its process id and name.
     void dropClient() {
+        const u32 dropped = clientPid_;
         client_.reset();
         clientPid_ = 0;
         clientName_.clear();
@@ -564,16 +585,22 @@ public:
         requestGen_ = 0;
         if (control_) {
             ControlBlock* c = control();
-            std::memset(c->clientName, 0, sizeof c->clientName);
-            std::memset(c->clientVersion, 0, sizeof c->clientVersion);
-            atomicStore(c->mayaPid, 0u);
+            if (dropped != 0 && atomicCompareExchange(c->mayaPid, dropped, 0u)) {
+                std::memset(c->clientName, 0, sizeof c->clientName);
+                std::memset(c->clientVersion, 0, sizeof c->clientVersion);
+            }
             atomicStore(c->state, u32(SessionState::Idle));
         }
         if (requestReady_) requestReady_.reset();
         if (requestConsumed_) requestConsumed_.set();  // the next client may write at once
-        // A new client starts from a full sync; old events mean nothing to it.
-        // Numbers keep counting up, so a client that handled events of this
-        // session never skips a new one.
+        forgetEvents();
+    }
+
+private:
+    // A new client starts from a full sync; old events mean nothing to it.
+    // Numbers keep counting up, so a client that handled events of this
+    // session never skips a new one.
+    void forgetEvents() {
         std::lock_guard<std::mutex> lock(eventsMutex_);
         firstEventNumber_ += eventsCount_;
         eventsUsed_ = 0;
@@ -581,7 +608,6 @@ public:
         writeEventArea();
     }
 
-private:
     // Drops every pending event once the client has handled all of them.
     void acknowledgeEvents(u64 handled) {
         std::lock_guard<std::mutex> lock(eventsMutex_);
@@ -616,6 +642,8 @@ private:
         clientVersion_ = fieldText(c->clientVersion, sizeof c->clientVersion);
         request_.close();
         requestGen_ = 0;
+        freshResponse_.store(true);  // the next ensureResponse gives this client a region of its own
+        attachCount_.fetch_add(1);
         atomicStore(control()->state, u32(SessionState::Connected));
     }
 
@@ -626,11 +654,14 @@ private:
     Event requestReady_, requestConsumed_, frameReady_;
     Handle client_;
     u32 clientPid_ = 0;
+    u32 clientSerial_ = 0;
     std::string clientName_;
     std::string clientVersion_;
     u32 requestGen_ = 0;
     u32 responseGen_ = 0;
     u32 writeSlot_ = 0;
+    std::atomic<bool> freshResponse_{false};  // set on the IO thread, read by the response calls
+    std::atomic<u32> attachCount_{0};
     std::mutex eventsMutex_;
     std::vector<std::byte> events_ = std::vector<std::byte>(kDefaultEventBytes);
     u32 eventsUsed_ = 0;
@@ -704,6 +735,10 @@ public:
         if (!growRequest(initialRequestBytes)) return fail(ConnectResult::Failed);
         copyText(c->clientName, sizeof c->clientName, clientName_);
         copyText(c->clientVersion, sizeof c->clientVersion, clientVersion_);
+        // From 2.13 UE answers every client in a region of its own: the one
+        // announced now belongs to an earlier client and is never read.
+        staleRespGen_ = c->versionMinor >= 13 ? atomicLoad(c->respGen) : 0u;
+        atomicIncrement(c->connectSerial);
         atomicStore(c->mayaPid, currentPid());
         lastHeartbeat_ = atomicLoad(c->heartbeat);
         lastHeartbeatTime_ = std::chrono::steady_clock::now();
@@ -714,7 +749,13 @@ public:
     void disconnect() {
         if (control_ && connected_) {
             ControlBlock* c = control();
-            if (atomicLoad(c->mayaPid) == currentPid()) atomicStore(c->mayaPid, 0u);
+            if (atomicLoad(c->mayaPid) == currentPid()) {
+                // Leaving: the client's name goes with it (UE clears it only
+                // while it still names the client UE drops).
+                std::memset(c->clientName, 0, sizeof c->clientName);
+                std::memset(c->clientVersion, 0, sizeof c->clientVersion);
+                atomicStore(c->mayaPid, 0u);
+            }
         }
         if (sendOwned_ && requestConsumed_) requestConsumed_.set();  // hand the send back
         sendOwned_ = false;
@@ -846,8 +887,13 @@ public:
     }
 
     // Waits until UE publishes the frame of request seq (or a later one) and
-    // returns it in out.
-    WaitOutcome waitForFrame(u64 seq, SlotView& out, std::chrono::milliseconds stallLimit) {
+    // returns it in out. Gives up when UE's heartbeat stops for stallLimit,
+    // and, when frameLimit is not zero, when no frame came for frameLimit
+    // while UE reports no busy reason (its editor may be held by a dialog
+    // while the heartbeat goes on).
+    WaitOutcome waitForFrame(u64 seq, SlotView& out, std::chrono::milliseconds stallLimit,
+                             std::chrono::milliseconds frameLimit = std::chrono::milliseconds(0)) {
+        auto since = std::chrono::steady_clock::now();
         for (;;) {
             SlotView s = acquireLatest();
             if (s && s.seq >= seq) {
@@ -857,6 +903,9 @@ public:
             WaitResult r = waitFrame(50);
             if (r == WaitResult::PeerDied || !connected_) return WaitOutcome::PeerDied;
             if (r != WaitResult::Signaled && heartbeatStalled(stallLimit)) return WaitOutcome::Timeout;
+            const auto now = std::chrono::steady_clock::now();
+            if (atomicLoad(control()->busyReason) != u32(BusyReason::None)) since = now;
+            if (frameLimit.count() > 0 && now - since > frameLimit) return WaitOutcome::Timeout;
         }
     }
 
@@ -893,7 +942,7 @@ private:
     bool refreshResponse() {
         ControlBlock* c = control();
         u32 gen = atomicLoad(c->respGen);
-        if (gen == 0) return false;
+        if (gen == 0 || gen == staleRespGen_) return false;
         if (gen != responseGen_ || !response_) {
             Mapping next;
             if (!next.open(names_.response(c->uePid, gen), atomicLoad(c->respBytes))) return false;
@@ -920,6 +969,7 @@ private:
     Handle server_;
     bool connected_ = false;
     bool sendOwned_ = false;
+    u32 staleRespGen_ = 0;  // response region of an earlier client, never read (2.13)
     u32 requestGen_ = 0;
     u32 responseGen_ = 0;
     u32 readSlot_ = 2;

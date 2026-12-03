@@ -541,9 +541,11 @@ void onMoved(const MDagPath& shape, const double world[4][4]) {
         }
         return;
     }
-    // UE's own moves are not Maya edits: they stay out of Maya's undo queue.
-    runMel("undoInfo -stateWithoutFlush off; catch(`xform -worldSpace -matrix" + matrixArgs(world) + " " +
-           melLiteral(transform.fullPathName().asUTF8()) + "`); undoInfo -stateWithoutFlush on;");
+    // UE's own moves are not Maya edits: they stay out of Maya's undo queue,
+    // and the undo state the user had comes back afterwards.
+    runMel("{ int $luvUndo = `undoInfo -query -state`; undoInfo -stateWithoutFlush off; catch(`xform -worldSpace -matrix" +
+           matrixArgs(world) + " " + melLiteral(transform.fullPathName().asUTF8()) +
+           "`); undoInfo -stateWithoutFlush $luvUndo; }");
 }
 
 }  // namespace levelActors

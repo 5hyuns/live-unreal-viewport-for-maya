@@ -18,6 +18,7 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/RunnableThread.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "LuvFrameRenderer.h"
 #include "Engine/StaticMesh.h"
 #include "LuvBake.h"
@@ -362,9 +363,19 @@ void FLuvSession::RunIo()
 			continue;
 		}
 		FIoEvent Event;
+		const uint32 AttachBefore = Server->attachCount();
 		if (!Server->takeRequest(Event.Bytes))
 		{
 			continue;
+		}
+		if (KnownPid != 0 && Server->attachCount() != AttachBefore)
+		{
+			// A client attached in place of the known one (the same Maya
+			// connecting again before its leaving was seen): that one is gone.
+			FIoEvent Gone;
+			Gone.Kind = FIoEvent::EKind::Disconnected;
+			Gone.ClientPid = KnownPid;
+			IoEvents.Enqueue(MoveTemp(Gone));
 		}
 		KnownPid = Server->clientPid();
 		Event.ClientPid = KnownPid;
@@ -514,7 +525,10 @@ void FLuvSession::WaitForNextPlayblastRequest()
 			Status.bPlayblast = false;
 			return;
 		}
-		IoEventQueued->Wait(FTimespan::FromSeconds(Left));
+		// Short waits with Windows messages handled between them, so the
+		// editor does not turn "Not Responding" while Maya prepares a frame.
+		IoEventQueued->Wait(FTimespan::FromSeconds(FMath::Min(Left, 0.1)));
+		FPlatformApplicationMisc::PumpMessages(true);
 	}
 }
 
@@ -558,10 +572,9 @@ void FLuvSession::OnDisconnected()
 	Status.bPlayblast = false;
 	bHoldingFrame = false;
 	bMayaPlaying = false;
-	if (Renderer)
-	{
-		Renderer->SetPlaybackPacing(0.0, 0.0);
-	}
+	// The offscreen view (its targets, history and the shared textures) is
+	// made again for the next client: nothing stays allocated meanwhile.
+	Renderer.Reset();
 	LevelActors.Reset();  // the actors stay where they are
 	LevelList.Stop();
 	LevelListPending = FLuvLevelList::FOut();
@@ -873,10 +886,15 @@ void FLuvSession::HandleRequest(const std::vector<std::byte>& Bytes, bool bRende
 		});
 	}
 	if (Applied.TopologyWanted.Num() > 0 || Applied.MaterialInfos.Num() > 0 || Applied.SlotProblems.Num() > 0 ||
-		Applied.Warnings.Num() > 0 || Applied.NodeErrors.Num() > 0 || Applied.Infos.Num() > 0)
+		Applied.Warnings.Num() > 0 || Applied.NodeErrors.Num() > 0 || Applied.Infos.Num() > 0 || Applied.bFullSyncWanted)
 	{
 		Server->postEvents([&Applied](RecordWriter& W)
 		{
+			if (Applied.bFullSyncWanted)
+			{
+				FullSyncRequestEvent* E = W.begin<FullSyncRequestEvent>();
+				W.end(E);
+			}
 			for (uint64 Id : Applied.TopologyWanted)
 			{
 				TopologyRequestEvent* E = W.begin<TopologyRequestEvent>();
