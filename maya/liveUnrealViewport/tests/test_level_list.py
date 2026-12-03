@@ -90,6 +90,24 @@ class LevelList(unittest.TestCase):
         self.start("--level-change", "6:%s" % TABLE)
         self.assertTrue(self.send_until(lambda: self.node_of(TABLE) is None and self.node_of(CHAIR) is not None))
 
+    def test_new_objects_after_actors_go_are_sent(self):
+        # Nodes made after level actor nodes are deleted may take their memory;
+        # they must be sent as new objects.
+        self.start("--level-change", "6:%s" % TABLE)
+        self.assertTrue(self.send_until(lambda: self.node_of(TABLE) is None))
+        for i in range(8):
+            box = cmds.polyCube(name="afterBox%d" % i)[0]
+            shader = cmds.shadingNode("lambert", asShader=True, name="afterMat%d" % i)
+            sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="afterMat%dSG" % i)
+            cmds.connectAttr(shader + ".outColor", sg + ".surfaceShader")
+            cmds.sets(box, edit=True, forceElement=sg)
+            self.assertIsNotNone(through_file(debugSend=True))
+        cmds.delete(self.node_of(CHAIR))
+        cmds.polySphere(name="afterBall")
+        for _ in range(3):
+            self.assertIsNotNone(through_file(debugSend=True))
+        self.assertIsNotNone(self.node_of(LAMP))
+
     def test_complete_list_drops_nodes_of_actors_gone(self):
         # Nodes of actors UE no longer has: inside the group they go, outside they stay.
         group = cmds.createNode("transform", name="UE_Level")

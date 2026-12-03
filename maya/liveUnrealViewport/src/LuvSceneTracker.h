@@ -221,13 +221,19 @@ public:
     const MString& notSentSummary() const { return notSentSummary_; }  // "NURBS 2, particles 1"
 
 private:
+    // The hash is kept from when the key is made: a handle's hash code
+    // changes once its node is deleted, and the map must still find the key
+    // to erase it.
     struct Key {
+        Key(const MObjectHandle& handle, unsigned instanceNumber)
+            : node(handle), instance(instanceNumber), hash(handle.hashCode()) {}
         MObjectHandle node;
         unsigned instance = 0;
+        unsigned hash = 0;
         bool operator==(const Key& o) const { return instance == o.instance && node == o.node; }
     };
     struct KeyHash {
-        size_t operator()(const Key& k) const { return size_t(k.node.hashCode()) * 31u + k.instance; }
+        size_t operator()(const Key& k) const { return size_t(k.hash) * 31u + k.instance; }
     };
     struct CallbackTag {
         LuvSceneTracker* tracker;

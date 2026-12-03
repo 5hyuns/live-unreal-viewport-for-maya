@@ -489,6 +489,12 @@ void LuvSceneTracker::watchNode(const MObject& node, bool isShape, std::unordere
 LuvSceneTracker::Node* LuvSceneTracker::ensureNode(const MDagPath& path, NodeKind kind, uint64_t parentId) {
     Key key{MObjectHandle(path.node()), path.instanceNumber()};
     auto it = nodes_.find(key);
+    if (it != nodes_.end() && it->second->kind != kind) {
+        // Another node at the address of one deleted since: not the same node.
+        if (it->second->delivered) removed_.emplace_back(it->second->id, it->second->depth);
+        nodes_.erase(it);
+        it = nodes_.end();
+    }
     Node* node = nullptr;
     if (it == nodes_.end()) {
         auto created = std::make_unique<Node>();
@@ -513,6 +519,16 @@ LuvSceneTracker::Node* LuvSceneTracker::ensureNode(const MDagPath& path, NodeKin
 
 void LuvSceneTracker::rebuild() {
     prepared_.clear();  // may point at nodes that go away below
+    // Deleted nodes go first: Maya may give a node made since the address of
+    // a deleted one, and the new node must not take the old one's place.
+    for (auto it = nodes_.begin(); it != nodes_.end();) {
+        if (it->first.node.isValid()) {
+            ++it;
+            continue;
+        }
+        if (it->second->delivered) removed_.emplace_back(it->second->id, it->second->depth);
+        it = nodes_.erase(it);
+    }
     for (auto& [key, node] : nodes_) node->seen = false;
     if (nodeCallbacks_.length()) MMessage::removeCallbacks(nodeCallbacks_);
     nodeCallbacks_.clear();
