@@ -78,8 +78,10 @@ class ColorManagementHold {
 public:
     // Called on every draw of the live panel. Returns true while this draw
     // still has the view transform on for a panel that shows UE: turning it
-    // off takes effect from a later draw, and UE's image would be transformed
-    // twice in this one.
+    // off takes effect from a later draw (Maya applies it when idle), and
+    // UE's image would be transformed twice in this one. Only for a short
+    // while after turning it off was asked: when Maya stays busy, or the
+    // user turns it on again, the panel shows UE anyway.
     bool update([[maybe_unused]] const MString& panel, [[maybe_unused]] const MFrameContext* frame,
                 [[maybe_unused]] bool showsUe) {
 #if MAYA_API_VERSION < 20240000
@@ -96,6 +98,7 @@ public:
             }
             if (!entry->held) {
                 entry->held = true;
+                entry->heldAt = std::chrono::steady_clock::now();
                 setEnabled(panel, false);
                 if (!told_) {
                     told_ = true;
@@ -104,7 +107,7 @@ public:
                                          "back when the panel shows Maya's view again.");
                 }
             }
-            return true;
+            return std::chrono::steady_clock::now() - entry->heldAt < std::chrono::milliseconds(500);
         } else if (!showsUe && entry && entry->held) {
             entry->held = false;
             setEnabled(panel, true);
@@ -127,6 +130,7 @@ private:
         MString panel;
         MCallbackId callback = 0;
         bool held = false;
+        std::chrono::steady_clock::time_point heldAt;
     };
 
     Entry* find(const MString& panel) {
