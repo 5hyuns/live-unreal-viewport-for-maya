@@ -76,18 +76,21 @@ double gShownMayaFrame = -1.0;
 // here.
 class ColorManagementHold {
 public:
-    // Called on every draw of the live panel.
-    void update([[maybe_unused]] const MString& panel, [[maybe_unused]] const MFrameContext* frame,
+    // Called on every draw of the live panel. Returns true while this draw
+    // still has the view transform on for a panel that shows UE: turning it
+    // off takes effect from a later draw, and UE's image would be transformed
+    // twice in this one.
+    bool update([[maybe_unused]] const MString& panel, [[maybe_unused]] const MFrameContext* frame,
                 [[maybe_unused]] bool showsUe) {
 #if MAYA_API_VERSION < 20240000
-        if (panel.length() == 0) return;
+        if (panel.length() == 0) return false;
         Entry* entry = find(panel);
         if (showsUe && frame && frame->getPostEffectEnabled(MFrameContext::kViewColorTransformEnabled)) {
             if (!entry) {
                 MStatus status;
                 const MCallbackId id =
                     MUiMessage::add3dViewRenderOverrideChangedCallback(panel, &onOverrideChanged, this, &status);
-                if (!status) return;  // not a model panel
+                if (!status) return false;  // not a model panel
                 entries_.push_back({panel, id, false});
                 entry = &entries_.back();
             }
@@ -101,11 +104,13 @@ public:
                                          "back when the panel shows Maya's view again.");
                 }
             }
+            return true;
         } else if (!showsUe && entry && entry->held) {
             entry->held = false;
             setEnabled(panel, true);
         }
 #endif
+        return false;
     }
 
     // The plug-in unloads: panels get their color management back.
@@ -1257,7 +1262,11 @@ MStatus LuvRenderOverride::setup(const MString& destination) {
     } else {
         const MFrameContext* frame = getFrameContext();
         if (frame) exchangeWithUe(*frame);
-        gColorManagementHold.update(destination, frame, LuvConnection::get().isConnected());
+        // Until color-managed viewing is off, the panel draws Maya's view, as
+        // before UE's first frame. A playblast frame shows UE in any case.
+        if (gColorManagementHold.update(destination, frame, LuvConnection::get().isConnected()) &&
+            !MConditionMessage::getConditionState("playblasting"))
+            showImage_ = false;
     }
     // Items Maya draws over the UE image without UE lighting; not in
     // playblast images.
