@@ -318,6 +318,16 @@ bool FLuvMaterialListWatchTest::RunTest(const FString&)
 		TestFalse(TEXT("nothing is due after the session ends"), Watch.Due(60.0, Folder));
 	}
 
+	{
+		// The list asked for without a folder (all of /Game) is watched too.
+		FLuvMaterialListWatch Watch;
+		FString Folder = TEXT("unset");
+		Watch.Answered(FString(), TEXT("/Game/A.A"));
+		Watch.Changed(10.0);
+		TestTrue(TEXT("the whole-project list is due after a change"), Watch.Due(10.0 + Quiet * 1.6, Folder));
+		TestEqual(TEXT("for the whole project"), Folder, FString());
+	}
+
 	TestTrue(TEXT("a material counts"), FLuvMaterialListWatch::IsMaterialClass(UMaterial::StaticClass()->GetClassPathName()));
 	TestTrue(TEXT("a material instance counts"),
 		FLuvMaterialListWatch::IsMaterialClass(UMaterialInstanceConstant::StaticClass()->GetClassPathName()));

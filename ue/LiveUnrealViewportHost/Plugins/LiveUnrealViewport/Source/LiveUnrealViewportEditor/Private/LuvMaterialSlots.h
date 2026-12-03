@@ -70,8 +70,9 @@ public:
 private:
 	void OnAsset(const FAssetData& Asset);
 
-	FString Folder;
+	FString Folder;  // "" is /Game
 	FString Paths;
+	bool bAnswered = false;
 	std::atomic<double> ChangedAt{-1.0};  // asset registry events may come from other threads
 	FDelegateHandle Added, Removed, Renamed;
 };

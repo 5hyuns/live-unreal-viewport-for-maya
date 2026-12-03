@@ -469,6 +469,7 @@ void FLuvMaterialListWatch::Stop()
 	}
 	Folder.Reset();
 	Paths.Reset();
+	bAnswered = false;
 	ChangedAt = -1.0;
 }
 
@@ -476,6 +477,7 @@ void FLuvMaterialListWatch::Answered(const FString& InFolder, const FString& InP
 {
 	Folder = InFolder;
 	Paths = InPaths;
+	bAnswered = true;
 }
 
 void FLuvMaterialListWatch::Changed(double Now)
@@ -486,7 +488,7 @@ void FLuvMaterialListWatch::Changed(double Now)
 bool FLuvMaterialListWatch::Due(double Now, FString& OutFolder)
 {
 	double At = ChangedAt.load();
-	if (Folder.IsEmpty() || At < 0.0 || Now - At < kQuietSeconds)
+	if (!bAnswered || At < 0.0 || Now - At < kQuietSeconds)
 	{
 		return false;
 	}
