@@ -17,7 +17,7 @@
 
 namespace luv::assetPick {
 
-// "level", "texture" or "engineActor" (protocol kAssetKind*).
+// "level", "texture", "engineActor" or "material" (protocol kAssetKind*).
 bool validKind(const std::string& kind);
 
 // Remembers a pick and returns its id (never 0). `python` names a callable

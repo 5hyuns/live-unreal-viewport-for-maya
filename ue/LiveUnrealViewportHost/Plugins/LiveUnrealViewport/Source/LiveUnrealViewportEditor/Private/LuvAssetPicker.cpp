@@ -27,6 +27,7 @@ bool LuvAssetKindFromName(const FString& Name, ELuvAssetKind& OutKind)
 	if (Word == kAssetKindLevel) OutKind = ELuvAssetKind::Level;
 	else if (Word == kAssetKindTexture) OutKind = ELuvAssetKind::Texture;
 	else if (Word == kAssetKindEngineActor) OutKind = ELuvAssetKind::EngineActor;
+	else if (Word == kAssetKindMaterial) OutKind = ELuvAssetKind::MayaMaterial;
 	else return false;
 	return true;
 }

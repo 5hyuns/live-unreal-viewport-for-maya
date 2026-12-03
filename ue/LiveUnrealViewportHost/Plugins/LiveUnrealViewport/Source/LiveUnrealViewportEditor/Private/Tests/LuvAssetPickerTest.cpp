@@ -65,7 +65,9 @@ bool FLuvAssetPickerKindTest::RunTest(const FString&)
 	TestTrue(TEXT("level"), LuvAssetKindFromName(TEXT("level"), Kind) && Kind == ELuvAssetKind::Level);
 	TestTrue(TEXT("texture"), LuvAssetKindFromName(TEXT("texture"), Kind) && Kind == ELuvAssetKind::Texture);
 	TestTrue(TEXT("engineActor"), LuvAssetKindFromName(TEXT("engineActor"), Kind) && Kind == ELuvAssetKind::EngineActor);
-	TestFalse(TEXT("material is not an asset pick word"), LuvAssetKindFromName(TEXT("material"), Kind));
+	TestTrue(TEXT("material, for Maya's selection"),
+		LuvAssetKindFromName(TEXT("material"), Kind) && Kind == ELuvAssetKind::MayaMaterial);
+	TestFalse(TEXT("an unknown word"), LuvAssetKindFromName(TEXT("mesh"), Kind));
 	TestFalse(TEXT("case matters"), LuvAssetKindFromName(TEXT("Level"), Kind));
 
 	// A pick carries the kind it was opened for; a new kind retargets the

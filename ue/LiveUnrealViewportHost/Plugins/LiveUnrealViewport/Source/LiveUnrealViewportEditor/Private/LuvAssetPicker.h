@@ -25,6 +25,7 @@ enum class ELuvAssetKind : uint8
 	Level,        // UWorld
 	Texture,      // UTexture
 	EngineActor,  // static or skeletal mesh, Niagara system or Blueprint
+	MayaMaterial, // UMaterialInterface for Maya's pick id (answered as AssetPicked)
 };
 
 // The kind a protocol kAssetKind* word names; false for any other word.

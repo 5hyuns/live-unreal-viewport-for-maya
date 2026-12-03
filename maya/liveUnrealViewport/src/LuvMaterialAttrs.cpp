@@ -248,6 +248,7 @@ struct MaterialList {
     bool received = false;
     std::vector<std::string> paths;
 };
+int listsReceived = 0;
 MaterialList& materialList() {
     static MaterialList list;
     return list;
@@ -257,6 +258,7 @@ MaterialList& materialList() {
 void onMaterialList(const std::string& /*folder*/, const std::string& paths) {
     MaterialList& list = materialList();
     list.received = true;
+    ++listsReceived;
     list.paths.clear();
     size_t start = 0;
     while (start < paths.size()) {
@@ -275,6 +277,8 @@ MStringArray ueMaterials() {
     return out;
 }
 
+
+int ueMaterialsSerial() { return materialList().received ? listsReceived : 0; }
 
 void forgetUeMaterials() { materialList() = MaterialList{}; }
 

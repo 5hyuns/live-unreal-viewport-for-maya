@@ -59,6 +59,7 @@ const char* kMaterialInfo[] = {"-mi", "-materialInfo"};
 const char* kMaterialCallback[] = {"-mcb", "-materialCallback"};
 const char* kListUeMaterials[] = {"-lum", "-listUeMaterials"};
 const char* kUeMaterials[] = {"-uem", "-ueMaterials"};
+const char* kUeMaterialsSerial[] = {"-ums", "-ueMaterialsSerial"};
 const char* kNotSent[] = {"-ns", "-notSent"};
 const char* kShowNotSent[] = {"-sns", "-showNotSent"};
 const char* kDebugExtract[] = {"-dex", "-debugExtract"};
@@ -292,6 +293,7 @@ MSyntax LuvCommand::newSyntax() {
     syntax.addFlag(kMaterialCallback[0], kMaterialCallback[1], MSyntax::kString);
     syntax.addFlag(kListUeMaterials[0], kListUeMaterials[1], MSyntax::kString);
     syntax.addFlag(kUeMaterials[0], kUeMaterials[1]);
+    syntax.addFlag(kUeMaterialsSerial[0], kUeMaterialsSerial[1]);
     syntax.addFlag(kNotSent[0], kNotSent[1]);
     syntax.addFlag(kShowNotSent[0], kShowNotSent[1], MSyntax::kBoolean);
     syntax.addFlag(kSaveLevelWithScene[0], kSaveLevelWithScene[1], MSyntax::kBoolean);
@@ -582,6 +584,12 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         setResult(statusString());
         return MS::kSuccess;
     }
+    if (db.isFlagSet(kUeMaterialsSerial[0])) {
+        // Changes with every material list UE sends, also an unchanged one;
+        // 0 until the first one of this connection.
+        setResult(materialAttrs::ueMaterialsSerial());
+        return MS::kSuccess;
+    }
     if (db.isFlagSet(kUeMaterials[0])) {
         // The last material list UE sent (empty before the first one).
         setResult(materialAttrs::ueMaterials());
@@ -619,20 +627,25 @@ MStatus LuvCommand::doIt(const MArgList& args) {
         return MS::kSuccess;
     }
     if (db.isFlagSet(kPickAsset[0])) {
-        // Opens UE's asset picker for a level, a texture or an Engine Actor
-        // asset; the chosen object path is passed to the -pickCallback
+        // Opens UE's asset picker for a level, a texture, an Engine Actor
+        // asset or a material; the chosen object path is passed to the -pickCallback
         // Python callable ("import mod; mod.func" works) once UE answers.
         // Returns the pick's id.
         MString kind, python;
         db.getFlagArgument(kPickAsset[0], 0, kind);
         if (db.isFlagSet(kPickCallback[0])) db.getFlagArgument(kPickCallback[0], 0, python);
         if (!assetPick::validKind(kind.asUTF8())) {
-            displayError("-pickAsset takes level, texture or engineActor, not \"" + kind + "\"");
+            displayError("-pickAsset takes level, texture, engineActor or material, not \"" + kind + "\"");
             return MS::kFailure;
         }
         ipc::ClientSession* session = connection.session();
         if (!session) {
             displayError("not connected to Unreal: press Start Live in the Live Panel first");
+            return MS::kFailure;
+        }
+        if (kind == MString(std::string(protocol::kAssetKindMaterial).c_str()) &&
+            session->control()->versionMinor < 14) {
+            displayError("picking a material for the selection needs the newer Live Unreal Viewport plug-in in UE");
             return MS::kFailure;
         }
         // Maya is in front; let the editor bring its picker window forward.

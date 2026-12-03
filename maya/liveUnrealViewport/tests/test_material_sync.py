@@ -26,6 +26,39 @@ UE = ["/Game/Chars/Hero/MI_Skin.MI_Skin", "/Game/Chars/Hero/M_Skin.M_Skin", "/Ga
       "/Game/Env/M_Ground.M_Ground"]
 
 
+class FakeList(object):
+    """Stands in for the list UE sent (-ueMaterials, -ueMaterialsSerial):
+    send() is one more list from UE, gone() a new connection without one."""
+
+    def __init__(self, paths=None):
+        self.paths, self.serial, self.count = [], 0, 0
+        self.original = sync.cmds.liveUnrealViewport
+        if paths is not None:
+            self.send(paths)
+
+    def send(self, paths):
+        self.count += 1  # never repeats, as the plug-in's
+        self.paths, self.serial = list(paths), self.count
+
+    def gone(self):
+        self.paths, self.serial = [], 0
+
+    def _call(self, *args, **kwargs):
+        if kwargs.get("ueMaterials"):
+            return list(self.paths)
+        if kwargs.get("ueMaterialsSerial"):
+            return self.serial
+        return self.original(*args, **kwargs)
+
+    def __enter__(self):
+        sync._list_seen[0] = 0
+        sync.cmds.liveUnrealViewport = self._call
+        return self
+
+    def __exit__(self, *_):
+        sync.cmds.liveUnrealViewport = self.original
+
+
 def lambert_group(name, members):
     shader = cmds.shadingNode("lambert", asShader=True, name=name.replace("SG", "") + "L")
     sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=name)
@@ -79,23 +112,11 @@ class AutoMatch(unittest.TestCase):
         skin = lambert_group("skin_SG", make_cube()[0])
         chair = lambert_group("chair_SG", make_cube()[0])
         sync.set_manual(chair, "/Game/Props/M_Chair.M_Chair")
-        original = sync.cmds.liveUnrealViewport
-        listed = [list(UE)]
-
-        def fake(*args, **kwargs):
-            if kwargs.get("ueMaterials"):
-                return listed[0]
-            return original(*args, **kwargs)
-
-        sync._list_seen[0] = None
-        sync.cmds.liveUnrealViewport = fake
-        try:
+        with FakeList(UE) as ue:
             sync.on_material_event()
             self.assertEqual(cmds.getAttr(skin + ".luvUeMaterial"), "/Game/Chars/Hero/MI_Skin.MI_Skin")
-            listed[0] = []  # every material deleted in UE
+            ue.send([])  # every material deleted in UE
             sync.on_material_event()
-        finally:
-            sync.cmds.liveUnrealViewport = original
         self.assertEqual(cmds.getAttr(skin + ".luvUeMaterial"), "")
         self.assertEqual(cmds.getAttr(chair + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
 
@@ -127,6 +148,114 @@ class AutoMatch(unittest.TestCase):
         paths = ["/Game/A/MI_Skin.MI_Skin", "/Game/Chars/Hero/M_Skin.M_Skin"]
         sync.auto_match(paths)
         self.assertEqual(cmds.getAttr(skin + ".luvUeMaterial"), "/Game/Chars/Hero/M_Skin.M_Skin")
+
+
+class FollowsMayaEdits(unittest.TestCase):
+    """Groups are matched again when they or their shaders are made, renamed
+    or given members in Maya, when a scene is made new, and for every list
+    UE sends, also an unchanged one."""
+
+    def setUp(self):
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin(PLUGIN, quiet=True)
+        sync.install()
+
+    def tearDown(self):
+        sync.uninstall()
+        cmds.file(new=True, force=True)
+
+    def test_new_group_and_new_members(self):
+        with FakeList(UE):
+            chair = lambert_group("Chair_MAT", make_cube()[0])
+            self.assertEqual(cmds.getAttr(chair + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
+            shader = cmds.shadingNode("lambert", asShader=True, name="Ground_SHD")
+            sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="lambert7SG")
+            cmds.connectAttr(shader + ".outColor", sg + ".surfaceShader")
+            self.assertFalse(cmds.attributeQuery("luvUeMaterial", node=sg, exists=True))  # no members yet
+            cmds.sets(make_cube()[0], edit=True, forceElement=sg)
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Env/M_Ground.M_Ground")
+
+    def test_renamed_shader_and_group(self):
+        with FakeList(UE):
+            sg = lambert_group("lambert5SG", make_cube()[0])
+            shader = sync.shader_of(sg)
+            self.assertEqual(sync.state(sg), match.NONE)
+            cmds.rename(shader, "M_Chair")
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
+            cmds.rename("M_Chair", "plain")
+            sg = cmds.rename(sg, "ground_SG")
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Env/M_Ground.M_Ground")
+
+    def test_chosen_groups_stay(self):
+        with FakeList(UE):
+            sg = lambert_group("lambert5SG", make_cube()[0])
+            sync.set_manual(sg, "/Game/Mine/M_Gold.M_Gold")
+            cmds.rename(sync.shader_of(sg), "Chair_MAT")
+            cmds.sets(make_cube()[0], edit=True, forceElement=sg)
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Mine/M_Gold.M_Gold")
+
+    def test_nothing_changes_before_a_list_of_this_connection(self):
+        with FakeList() as ue:
+            sg = lambert_group("Chair_MAT", make_cube()[0])
+            self.assertFalse(cmds.attributeQuery("luvUeMaterial", node=sg, exists=True))
+            ue.send(UE)
+            sync.on_material_event()
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
+
+    def test_same_list_again_matches_groups_changed_meanwhile(self):
+        """A reconnect or Refresh brings the same list: groups changed while
+        UE was away get their match."""
+        with FakeList(UE) as ue:
+            sync.on_material_event()
+            ue.gone()  # disconnected
+            sg = lambert_group("Chair_MAT", make_cube()[0])
+            self.assertFalse(cmds.attributeQuery("luvUeMaterial", node=sg, exists=True))
+            ue.send(UE)
+            sync.on_material_event()
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
+
+    def test_new_scene_runs_the_match(self):
+        with FakeList(UE):
+            calls = []
+            original = sync.auto_match
+            sync.auto_match = lambda *a, **k: calls.append(1) or 0
+            try:
+                cmds.file(new=True, force=True)
+            finally:
+                sync.auto_match = original
+            self.assertTrue(calls)
+
+    def test_undo_takes_back_the_assignment(self):
+        with FakeList(UE):
+            cmds.undoInfo(state=True)
+            box = make_cube()[0]
+            shader = cmds.shadingNode("lambert", asShader=True, name="Chair_MAT")
+            sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name="lambert3SG")
+            cmds.connectAttr(shader + ".outColor", sg + ".surfaceShader")
+            cmds.sets(box, edit=True, forceElement=sg)
+            self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/Props/M_Chair.M_Chair")
+            cmds.undo()
+            self.assertFalse(cmds.sets(sg, query=True))
+            self.assertTrue(cmds.undoInfo(query=True, stateWithoutFlush=True))
+
+
+class Paths(unittest.TestCase):
+    def test_what_ue_copies_or_drags(self):
+        want = "/Game/M/MI_Wood.MI_Wood"
+        for text in ("/Script/Engine.MaterialInstanceConstant'/Game/M/MI_Wood.MI_Wood'",
+                     "MaterialInstanceConstant'/Game/M/MI_Wood.MI_Wood'",
+                     '"/Game/M/MI_Wood.MI_Wood"', "/Game/M/MI_Wood", "  /Game/M/MI_Wood.MI_Wood \n",
+                     "\n/Game/M/MI_Wood.MI_Wood\n/Game/M/M_Other.M_Other"):
+            self.assertEqual(sync.normalize_path(text), want, text)
+        self.assertEqual(sync.normalize_path(""), "")
+        self.assertEqual(sync.normalize_path("not a path"), "")
+
+    def test_set_manual_keeps_the_object_path(self):
+        cmds.file(new=True, force=True)
+        cmds.loadPlugin(PLUGIN, quiet=True)
+        sg = lambert_group("skin_SG", make_cube()[0])
+        sync.set_manual(sg, "/Script/Engine.Material'/Game/M/M_Wood.M_Wood'")
+        self.assertEqual(cmds.getAttr(sg + ".luvUeMaterial"), "/Game/M/M_Wood.M_Wood")
 
 
 class Filters(unittest.TestCase):
@@ -228,20 +357,9 @@ class References(unittest.TestCase):
 
     def test_new_reference_is_matched_by_the_scene_callback(self):
         sync.install()
-        sync._list_seen[0] = None
-        # Without UE the list is empty, so give the callback one to use.
-        original = sync.cmds.liveUnrealViewport
-
-        def fake(*args, **kwargs):
-            if kwargs.get("ueMaterials"):
-                return list(UE)
-            return original(*args, **kwargs)
-
-        sync.cmds.liveUnrealViewport = fake
-        try:
+        # Without UE there is no list, so give the callback one to use.
+        with FakeList(UE):
             cmds.file(self.asset, reference=True, namespace="heroC")
-        finally:
-            sync.cmds.liveUnrealViewport = original
         self.assertEqual(cmds.getAttr("heroC:skin_SG.luvUeMaterial"), "/Game/Chars/Hero/MI_Skin.MI_Skin")
 
 
@@ -262,7 +380,7 @@ class FromUe(unittest.TestCase):
     def test_list_arrives_after_connect_and_groups_follow(self):
         skin = lambert_group("skin_SG", make_cube()[0])
         cmds.liveUnrealViewport(materialCallback=sync.CALLBACK)
-        sync._list_seen[0] = None
+        sync._list_seen[0] = 0
         listed = ",".join(UE + ["/Other/M_Skin.M_Skin"])
         self.ue = subprocess.Popen([FAKE_UE, "--suffix", os.environ["LUV_IPC_SUFFIX"], "--material-list", listed],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -293,7 +411,7 @@ class FromUe(unittest.TestCase):
         chair = lambert_group("chair_SG", make_cube()[0])
         sync.set_manual(chair, "/Game/Props/M_Chair.M_Chair")
         cmds.liveUnrealViewport(materialCallback=sync.CALLBACK)
-        sync._list_seen[0] = None
+        sync._list_seen[0] = 0
         changed = ["/Game/Chars/Moved/MI_Skin.MI_Skin", "/Game/Env/M_Rock.M_Rock"]
         self.ue = subprocess.Popen([FAKE_UE, "--suffix", os.environ["LUV_IPC_SUFFIX"], "--material-list", ",".join(UE),
                                     "--material-list-change-after", "8", "--material-list-changed", ",".join(changed)],

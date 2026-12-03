@@ -173,9 +173,30 @@ def auto_match(paths=None, only=None):
     return changed
 
 
+def normalize_path(text):
+    """A UE material's object path from what UE gives when copying or
+    dragging an asset: "/Script/Engine.Material'/Game/M/M_Wood.M_Wood'",
+    "Material'/Game/M/M_Wood.M_Wood'", a quoted path or a package path
+    (/Game/M/M_Wood) all become /Game/M/M_Wood.M_Wood. Of several lines the
+    first that holds a path is used; "" stays ""."""
+    for line in (text or "").splitlines():
+        line = line.strip().strip('"').strip()
+        if not line:
+            continue
+        if line.endswith("'") and "'" in line[:-1]:
+            line = line[line.index("'") + 1:-1]
+        if not line.startswith("/"):
+            continue
+        if "." not in line.rsplit("/", 1)[-1]:
+            line = "%s.%s" % (line, line.rsplit("/", 1)[-1])
+        return line
+    return ""
+
+
 def set_manual(sg, path):
     """The user's choice: kept until the user changes it (an empty path keeps
     the group on the default material)."""
+    path = normalize_path(path)
     _ensure_attrs(sg)
     cmds.setAttr(sg + ".luvUeMaterial", path, type="string")
     cmds.setAttr(sg + "." + AUTO_ATTR, "" if path else CLEARED, type="string")
@@ -213,12 +234,16 @@ def filter_paths(paths, text=""):
 
 
 # ---------------------------------------------------------------------------
-# When it runs: UE's list arrives (after connect or Refresh), a reference is
-# loaded or reloaded, a scene is opened.
+# When it runs: UE's list arrives (after connect, Refresh, or when materials
+# change in UE), a scene is opened, made new or imported, a reference is
+# loaded, and a shading group or its shader is made, renamed or given other
+# members (those groups only).
 # ---------------------------------------------------------------------------
 
 _callbacks = []
-_list_seen = [None]
+_list_seen = [0]
+_pending = set()
+_flush_queued = [False]
 CALLBACK = "import luv_material_sync; luv_material_sync.on_material_event()"
 OPTION = "luvAutoMaterials"  # optionVar; 0 turns the automatic match off
 
@@ -231,16 +256,35 @@ def request_list(folder=""):
     cmds.liveUnrealViewport(listUeMaterials=folder)
 
 
+def _list_serial():
+    try:
+        return cmds.liveUnrealViewport(ueMaterialsSerial=True) or 0
+    except (RuntimeError, TypeError):
+        return 0
+
+
+def _quiet(fn, *args, **kwargs):
+    """Runs an automatic change without an undo step of its own, so Undo
+    takes back what the user did (the match follows it again)."""
+    state = cmds.undoInfo(query=True, stateWithoutFlush=True)
+    cmds.undoInfo(stateWithoutFlush=False)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        cmds.undoInfo(stateWithoutFlush=state)
+
+
 def on_material_event():
-    """Run by the plug-in's material callback when UE sent its list: matches
-    again when the list changed. An empty list is a real answer (UE has no
-    materials there any more), so automatic groups go back to the default."""
-    paths = cmds.liveUnrealViewport(ueMaterials=True) or []
-    key = tuple(paths)
-    if key != _list_seen[0]:
-        _list_seen[0] = key
+    """Run by the plug-in's material callback (UE sent its list, a material
+    loaded or was picked): matches every group again for each list UE sends,
+    also an unchanged one, since groups may have changed while it was away.
+    An empty list is a real answer (UE has no materials there any more), so
+    automatic groups go back to the default."""
+    serial = _list_serial()
+    if serial and serial != _list_seen[0]:
+        _list_seen[0] = serial
         if enabled():
-            auto_match(paths)
+            _quiet(auto_match, cmds.liveUnrealViewport(ueMaterials=True) or [])
     import sys
     window = sys.modules.get("luv_materials")
     if window is not None:
@@ -248,11 +292,74 @@ def on_material_event():
 
 
 def _after_scene_change(*_):
-    if enabled() and cmds.liveUnrealViewport(ueMaterials=True):
-        if cmds.about(batch=True):
-            auto_match()  # no idle queue in batch/standalone Maya
-        else:
-            cmds.evalDeferred(lambda: auto_match(), lowestPriority=True)
+    _pending.clear()
+    _pending.add(None)  # every group
+    _queue_flush()
+
+
+def _queue_flush():
+    if cmds.about(batch=True):
+        flush()  # no idle queue in batch/standalone Maya
+    elif not _flush_queued[0]:
+        _flush_queued[0] = True
+        cmds.evalDeferred(flush, lowestPriority=True)
+
+
+def flush():
+    """Matches the groups changed since the last call, once UE's list of
+    this connection is known."""
+    _flush_queued[0] = False
+    changed = set(_pending)
+    _pending.clear()
+    if not changed or not enabled() or not _list_serial():
+        return 0
+    if None in changed:
+        return _quiet(auto_match)
+    live = set(groups())
+    only = sorted(sg for sg in changed if sg in live)
+    return _quiet(auto_match, only=only) if only else 0
+
+
+def _groups_of_shader(node):
+    return [sg for sg in cmds.listConnections(node, source=False, destination=True, type="shadingEngine") or []]
+
+
+def _touch(node_name):
+    """Queues the groups a node change concerns: the node itself when it is
+    a group, else the groups using it as their surface shader."""
+    if not node_name or not cmds.objExists(node_name):
+        return
+    sgs = [node_name] if cmds.nodeType(node_name) == "shadingEngine" else _groups_of_shader(node_name)
+    sgs = [sg for sg in sgs if sg not in SKIP]
+    if sgs:
+        _pending.update(sgs)
+        _queue_flush()
+
+
+def _reading_file():
+    import maya.OpenMaya as om1  # MFileIO is not in API 2.0
+    return om1.MFileIO.isReadingFile()  # the scene callback matches all after it
+
+
+def _on_name_changed(node, _previous, *_):
+    import maya.api.OpenMaya as om
+    if _reading_file() or node.hasFn(om.MFn.kDagNode):
+        return
+    _touch(om.MFnDependencyNode(node).name())
+
+
+def _on_connection(src, dst, made, *_):
+    """Members join or leave a group (dagSetMembers), or a group gets
+    another surface shader."""
+    import maya.api.OpenMaya as om
+    if _reading_file():
+        return
+    attr = dst.partialName(useLongNames=True)
+    if not (attr.startswith("dagSetMembers") or attr == "surfaceShader"):
+        return
+    node = dst.node()
+    if node.hasFn(om.MFn.kShadingEngine):
+        _touch(om.MFnDependencyNode(node).name())
 
 
 def install():
@@ -262,8 +369,10 @@ def install():
         return
     import maya.api.OpenMaya as om
     for message in (om.MSceneMessage.kAfterLoadReference, om.MSceneMessage.kAfterCreateReference,
-                    om.MSceneMessage.kAfterOpen, om.MSceneMessage.kAfterImport):
+                    om.MSceneMessage.kAfterOpen, om.MSceneMessage.kAfterImport, om.MSceneMessage.kAfterNew):
         _callbacks.append(om.MSceneMessage.addCallback(message, _after_scene_change))
+    _callbacks.append(om.MNodeMessage.addNameChangedCallback(om.MObject(), _on_name_changed))
+    _callbacks.append(om.MDGMessage.addConnectionCallback(_on_connection))
 
 
 def uninstall():
@@ -271,3 +380,4 @@ def uninstall():
     for cb in _callbacks:
         om.MMessage.removeCallback(cb)
     del _callbacks[:]
+    _pending.clear()

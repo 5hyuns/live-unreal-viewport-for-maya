@@ -250,6 +250,11 @@ def material_window():
     return luv_materials.show()
 
 
+def assign_ue_material():
+    import luv_materials
+    luv_materials.assign_from_ue()
+
+
 def guide_path():
     """The user guide: in the installed module (next to scripts/), or in the
     source tree when the scripts run from it. None when neither exists."""
@@ -297,6 +302,7 @@ ITEMS = [
     ("Live Panel...", live_panel),
     None,
     ("Material Window", material_window),
+    ("Assign UE Material to Selection...", assign_ue_material),
     ("Create Engine Actor", create_engine_actor),
     ("Pick Engine Actor Asset in UE...", pick_engine_actor_asset),
     ("Import Selected UE Actors", import_ue_actors),

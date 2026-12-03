@@ -213,11 +213,14 @@ class MaterialModel(object):
                                        pickCallback="import luv_materials; luv_materials._on_texture_picked")
 
     def assign_to_selection(self, path="", selection=None):
-        """New lambert + shading group standing for the UE material at path,
-        assigned to the selected objects or faces. Returns the group."""
+        """New lambert + shading group standing for the UE material at path
+        (as UE copies or drags it, see luv_material_sync.normalize_path),
+        assigned to the selected objects or faces. The choice is kept: the
+        automatic match leaves the group alone. Returns the group."""
         selection = cmds.ls(selection=True) if selection is None else selection
         if not selection:
             raise RuntimeError("Select objects or faces to assign a UE material to.")
+        path = luv_material_sync.normalize_path(path)
         base = path.rsplit("/", 1)[-1].split(".")[0] if path else "luvUeMaterial"
         shader = cmds.shadingNode("lambert", asShader=True, name=base)
         sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=shader + "SG")
@@ -226,6 +229,17 @@ class MaterialModel(object):
         cmds.setAttr(sg + ".luvUeMaterial", path, type="string")
         cmds.sets(selection, edit=True, forceElement=sg)
         return sg
+
+    @staticmethod
+    def pick_for_selection(selection=None):
+        """Opens UE's material picker; the material picked there is assigned
+        to the objects or faces selected now (assign_to_selection)."""
+        selection = cmds.ls(selection=True) if selection is None else list(selection)
+        if not selection:
+            raise RuntimeError("Select objects or faces to assign a UE material to.")
+        _selection_target[:] = [selection]
+        return cmds.liveUnrealViewport(pickAsset="material",
+                                       pickCallback="import luv_materials; luv_materials._on_material_picked")
 
     def clear(self, sg):
         """Back to UE's default material with the shader's base color (kept
@@ -242,6 +256,8 @@ class MaterialModel(object):
 _window = None
 # (shading group, parameter name, UE default) the next texture pick goes to.
 _texture_target = []
+# [objects or faces] the next material pick is assigned to.
+_selection_target = []
 
 
 def close():
@@ -266,6 +282,28 @@ def _on_texture_picked(path):
         MaterialModel().set_parameter(sg, name, TEXTURE, path, default)
     if _window is not None and _window.isVisible():
         _window.refresh()
+
+
+def _on_material_picked(path):
+    """Called with the material chosen in UE's picker for the selection."""
+    if not _selection_target:
+        return
+    selection = [s for s in _selection_target.pop() if cmds.objExists(s)]
+    if not selection:
+        cmds.warning("Live Unreal Viewport: the objects to assign %s to are gone" % path)
+        return
+    sg = MaterialModel().assign_to_selection(path, selection)
+    print("Live Unreal Viewport: %s assigned to %d item(s) (%s)" % (path, len(selection), sg))
+    if _window is not None and _window.isVisible():
+        _window.refresh()
+
+
+def assign_from_ue():
+    """The menu's Assign UE Material to Selection: pick in UE, assign in Maya."""
+    try:
+        MaterialModel.pick_for_selection()
+    except RuntimeError as e:
+        cmds.warning("Live Unreal Viewport: %s" % str(e).strip())
 
 
 def show():
@@ -326,7 +364,8 @@ def _window_class():
             pick.setToolTip("Choose the UE material of the selected shading group in UE's asset picker")
             assign = QtWidgets.QPushButton("Assign to selection")
             assign.clicked.connect(self._assign)
-            assign.setToolTip("Give the selected objects or faces a new shading group that stands for the UE material")
+            assign.setToolTip("Pick a material in UE's picker; the selected objects or faces get a new\n"
+                              "shading group that stands for it")
             clear = QtWidgets.QPushButton("Clear")
             clear.clicked.connect(self._clear)
             clear.setToolTip("The selected shading group goes back to the default material")
@@ -411,6 +450,9 @@ def _window_class():
                     ("Refresh UE list", self._refresh_ue_request, "Ask UE again for its materials under /Game"),
                     ("Use selected UE material", self._use_ue_selection,
                      "Give the selected groups the material selected in the UE list"),
+                    ("Assign to selected objects", self._assign_ue_selection,
+                     "Give the objects or faces selected in Maya a new shading group that stands for\n"
+                     "the material selected in the UE list"),
                     ("Clear selected", self._clear_mapping, "The selected groups show the default material and are not matched by name again"),
                     ("Back to automatic", self._release_mapping, "Selected groups: matched by name again"),
                     ("Folder hint...", self._folder_hint,
@@ -697,15 +739,24 @@ def _window_class():
 
         def _assign(self):
             try:
-                sg = self.model.assign_to_selection()
+                self.model.pick_for_selection()
+            except RuntimeError as e:
+                self.status.setText(str(e).strip())
+                return
+            self.status.setText("Pick a material in UE's window; it goes to the objects selected now.")
+
+        def _assign_ue_selection(self):
+            items = self.ue_list.selectedItems()
+            if not items:
+                self.status.setText("Select a material in the UE list first.")
+                return
+            try:
+                sg = self.model.assign_to_selection(items[0].text())
             except RuntimeError as e:
                 self.status.setText(str(e).strip())
                 return
             self.refresh()
-            for i in range(self.groups.topLevelItemCount()):
-                item = self.groups.topLevelItem(i)
-                item.setSelected(item.text(0) == sg)
-            self.status.setText("Created %s; use Pick in UE to choose its material." % sg)
+            self.status.setText("%s assigned (%s)." % (items[0].text(), sg))
 
         def _clear(self):
             sg = self.selected_group()

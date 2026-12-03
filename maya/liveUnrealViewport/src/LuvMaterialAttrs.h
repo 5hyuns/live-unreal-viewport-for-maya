@@ -81,6 +81,9 @@ void onMaterialInfo(uint64_t slotId, protocol::MaterialLoad result, const std::s
 // callback is run. ueMaterials(): its paths.
 void onMaterialList(const std::string& folder, const std::string& paths);
 MStringArray ueMaterials();
+// Counts the lists received (never repeats a number); 0 while this
+// connection has received none.
+int ueMaterialsSerial();
 // Drops the list: a new connection may be another editor.
 void forgetUeMaterials();
 

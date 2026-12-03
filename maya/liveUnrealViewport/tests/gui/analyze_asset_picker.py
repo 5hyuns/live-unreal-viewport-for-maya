@@ -1,15 +1,15 @@
 """Scores an asset_picker_check.py run: python analyze_asset_picker.py <run folder>.
 
-For each of Maya's three entries (level, texture, engineActor) UE's picker
+For each of Maya's four entries (level, texture, engineActor, material) UE's picker
 window has to open with the title of that kind, close after the pick, and
 the picked asset has to land in Maya (opened level, texture parameter,
-Engine Actor asset path).
+Engine Actor asset path, a new shading group on the faces selected).
 """
 import json
 import os
 import sys
 
-TITLES = {"level": "level", "texture": "texture", "engineActor": "Engine Actor"}
+TITLES = {"level": "level", "texture": "texture", "engineActor": "Engine Actor", "material": "material"}
 
 
 def main(folder):

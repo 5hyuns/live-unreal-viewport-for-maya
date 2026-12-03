@@ -46,9 +46,10 @@ using u64 = std::uint64_t;
 // again, told by connectSerial) gets a response region of its own;
 // shared GPU sets are claimed by Maya (gpuClaim), and UE closes the handles
 // of sets Maya never claimed; UE asks for a full update when Maya's scene
-// is gone from its world (FullSyncRequest).
+// is gone from its world (FullSyncRequest). 2.14: OpenAssetPicker also picks
+// a material for Maya (kAssetKindMaterial), answered with AssetPicked.
 inline constexpr u16 kVersionMajor = 2;
-inline constexpr u16 kVersionMinor = 13;
+inline constexpr u16 kVersionMinor = 14;
 
 // Shared GPU texture pairs (1.6): frames in flight on UE's GPU, plus the ready
 // slot and Maya's read slot, plus one to spare.
@@ -498,7 +499,7 @@ static_assert(sizeof(LevelActorRecord) == 40);
 // ListMaterials (2.2): argument = content folder to search (empty = /Game);
 // UE answers with one MaterialList event.
 // OpenAssetPicker (2.6): argument = what to pick (kAssetKindLevel,
-// kAssetKindTexture or kAssetKindEngineActor), targetId = Maya's pick id; UE
+// kAssetKindTexture, kAssetKindEngineActor or, 2.14, kAssetKindMaterial), targetId = Maya's pick id; UE
 // answers with an AssetPicked event for that id once the user picks.
 // ImportSelectedActors (2.8): targetId = Maya's pick id; UE answers with one
 // LevelActorInfo event per actor selected in its editor (a Log warning when
@@ -527,6 +528,7 @@ enum class CommandKind : u32 {
 inline constexpr std::string_view kAssetKindLevel = "level";              // UWorld
 inline constexpr std::string_view kAssetKindTexture = "texture";          // UTexture
 inline constexpr std::string_view kAssetKindEngineActor = "engineActor";  // mesh, Niagara system, Blueprint
+inline constexpr std::string_view kAssetKindMaterial = "material";        // UMaterialInterface (2.14)
 
 struct CommandRecord {
     static constexpr RecordType kType = RecordType::Command;

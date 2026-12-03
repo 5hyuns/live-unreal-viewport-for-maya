@@ -1,4 +1,4 @@
-"""Asset picker check: UE's asset picker opened from each of Maya's three
+"""Asset picker check: UE's asset picker opened from each of Maya's four
 entry points and used with real Windows input.
 
 Started by tools/run-e2e-check.ps1 -Windowed -Script asset_picker_check.py
@@ -14,6 +14,8 @@ picks it a different way per entry:
   texture       Material Window texture row "UE..." -> Enter
   engineActor   menu "Pick Engine Actor Asset in UE..." -> mouse double click
                 on the selected tile
+  material      menu "Assign UE Material to Selection..." (faces selected)
+                -> Enter
 and records where the pick landed in Maya (the opened level, the texture
 parameter, the Engine Actor's assetPath) and a picture of the picker.
 
@@ -51,6 +53,7 @@ PARAMS_MATERIAL = "/Game/LuvTests/Materials/M_LuvTestParams.M_LuvTestParams"
 LEVEL = ("L_LightTest", "/Game/LuvTests/L_LightTest.L_LightTest")
 TEXTURE = ("Cone_64x", "/Engine/Editor/Slate/Icons/AssetIcons/Cone_64x.Cone_64x")
 ENGINE_ACTOR = ("Cone", "/Engine/BasicShapes/Cone.Cone")
+MATERIAL = ("M_LuvTestRed", "/Game/LuvTests/Materials/M_LuvTestRed.M_LuvTestRed")
 
 user32 = ctypes.windll.user32
 
@@ -115,7 +118,7 @@ def click(x, y, double=False):
 
 # --- UE's picker window --------------------------------------------------------
 def picker_window():
-    """(hwnd, title) of the visible 'Pick ... for Maya' window, or (None, None)."""
+    """(hwnd, title) of the visible 'Pick ... for Maya [version]' window, or (None, None)."""
     found = []
     proc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
@@ -123,7 +126,7 @@ def picker_window():
         if user32.IsWindowVisible(hwnd):
             buf = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, buf, 256)
-            if re.match(r"Pick .+ for Maya$", buf.value):
+            if re.match(r"Pick .+ for Maya( [0-9.]+)?$", buf.value):
                 found.append((hwnd, buf.value))
         return True
 
@@ -391,6 +394,24 @@ def steps(result):
     rec["landed"] = yield from until(lambda: asset() == ENGINE_ACTOR[1], 20.0)
     rec["value"] = asset()
     result["engineActor"] = rec
+
+    # Material: faces selected, menu "Assign UE Material to Selection...", Enter.
+    target = cmds.polyCube(name="assignBox", width=50, height=50, depth=50)[0]
+    cmds.move(80, 0, 0, target)
+    cmds.select(target + ".f[0:2]")
+    menu_action("Assign UE Material to Selection...").trigger()
+    cmds.select(clear=True)  # the pick goes to what was selected when it was asked for
+    rec = yield from use_picker("material", MATERIAL[0], "enter")
+
+    def assigned():
+        return [g for g in cmds.ls(type="shadingEngine")
+                if cmds.attributeQuery("luvUeMaterial", node=g, exists=True) and
+                cmds.getAttr(g + ".luvUeMaterial") == MATERIAL[1] and
+                cmds.sets(g, query=True) == [target + ".f[0:2]"]]
+
+    rec["landed"] = yield from until(lambda: bool(assigned()), 20.0)
+    rec["value"] = assigned()
+    result["material"] = rec
     result["ok"] = True
 
 

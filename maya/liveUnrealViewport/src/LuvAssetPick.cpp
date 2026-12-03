@@ -35,7 +35,7 @@ std::string pythonLiteral(const std::string& text) {
 
 bool validKind(const std::string& kind) {
     return kind == protocol::kAssetKindLevel || kind == protocol::kAssetKindTexture ||
-           kind == protocol::kAssetKindEngineActor;
+           kind == protocol::kAssetKindEngineActor || kind == protocol::kAssetKindMaterial;
 }
 
 uint64_t begin(const std::string& kind, const MString& python) {

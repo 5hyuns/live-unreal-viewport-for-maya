@@ -1,4 +1,5 @@
-"""UE's asset picker for levels, textures and Engine Actor assets, Maya
+"""UE's asset picker for levels, textures, Engine Actor assets and
+materials, Maya
 standalone, against fake-ue.
 
 `liveUnrealViewport -pickAsset <kind> -pickCallback <python>` sends
@@ -62,7 +63,7 @@ class AssetPick(unittest.TestCase):
 
     def test_unknown_kind(self):
         with self.assertRaises(RuntimeError):
-            cmds.liveUnrealViewport(pickAsset="material", pickCallback=CALLBACK)
+            cmds.liveUnrealViewport(pickAsset="mesh", pickCallback=CALLBACK)
 
     def test_needs_a_connection(self):
         with self.assertRaises(RuntimeError):
@@ -73,15 +74,16 @@ class AssetPick(unittest.TestCase):
         first = cmds.liveUnrealViewport(pickAsset="level", pickCallback=CALLBACK)
         second = cmds.liveUnrealViewport(pickAsset="texture", pickCallback=CALLBACK)
         third = cmds.liveUnrealViewport(pickAsset="engineActor", pickCallback=CALLBACK)
-        self.assertEqual(len({first, second, third}), 3)
-        picks = self.picks_after_sends(3)
+        fourth = cmds.liveUnrealViewport(pickAsset="material", pickCallback=CALLBACK)
+        self.assertEqual(len({first, second, third, fourth}), 4)
+        picks = self.picks_after_sends(4)
         self.assertEqual(sorted(picks), ["/Game/Maps/L_Set.L_Set#engineActor", "/Game/Maps/L_Set.L_Set#level",
-                                         "/Game/Maps/L_Set.L_Set#texture"])
+                                         "/Game/Maps/L_Set.L_Set#material", "/Game/Maps/L_Set.L_Set#texture"])
         # One answer per pick: more requests call nothing again.
         for _ in range(3):
             through_file(debugSend=True)
         maya.utils.processIdleEvents()
-        self.assertEqual(len(__main__.luv_test_picks), 3)
+        self.assertEqual(len(__main__.luv_test_picks), 4)
 
     def test_path_reaches_python_as_it_is(self):
         odd = "/Game/It's \"odd\"\\x.T"
@@ -116,6 +118,24 @@ class AssetPick(unittest.TestCase):
         self.assertTrue(self.sends_until(lambda: cmds.getAttr(node + ".assetPath") == "/Game/FX/NS_Fire.NS_Fire#engineActor"),
                         cmds.getAttr(node + ".assetPath"))
         self.assertEqual(cmds.getAttr(other + ".assetPath"), "")
+
+    def test_menu_assigns_the_picked_material_to_the_selection(self):
+        box, shape = make_cube()
+        other, _ = make_cube()
+        self.start("/Game/M/M_Wood.M_Wood")
+        cmds.select(clear=True)
+        luv_menu.assign_ue_material()  # nothing selected: a warning, no pick
+        cmds.select(shape + ".f[0:1]")
+        luv_menu.assign_ue_material()
+        cmds.select(other)  # the pick goes to what was selected when it was asked for
+
+        def assigned():
+            return [sg for sg in cmds.ls(type="shadingEngine")
+                    if cmds.attributeQuery("luvUeMaterial", node=sg, exists=True) and
+                    cmds.getAttr(sg + ".luvUeMaterial") == "/Game/M/M_Wood.M_Wood#material"]
+        self.assertTrue(self.sends_until(lambda: len(assigned()) == 1), assigned())
+        self.assertEqual(cmds.sets(assigned()[0], query=True), [box + ".f[0:1]"])
+        self.assertEqual(len(__main__.luv_test_picks), 0)
 
 
 if __name__ == "__main__":
