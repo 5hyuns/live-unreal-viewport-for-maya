@@ -141,10 +141,23 @@ def window_rect(hwnd):
 
 
 def bring_front(hwnd):
-    # Windows lets the foreground process hand the foreground on; Maya is it.
+    """Makes the picker the foreground window. Windows lets only the
+    foreground process hand the foreground on, so when another application
+    has it (Maya started by the check is not always in front), a click into
+    the picker's search box (the picker is topmost) gives it the foreground."""
     user32.ShowWindow(hwnd, 5)
     user32.SetForegroundWindow(hwnd)
     time.sleep(0.3)
+    if user32.GetForegroundWindow() != hwnd:
+        left, top, right, bottom = window_rect(hwnd)
+        click((left + right) / 2, top + (bottom - top) * 63 // 750)
+        time.sleep(0.3)
+    return user32.GetForegroundWindow() == hwnd
+
+
+def in_front(hwnd):
+    """Keys go to the foreground window: never send them to another
+    application."""
     return user32.GetForegroundWindow() == hwnd
 
 
@@ -238,12 +251,27 @@ def use_picker(name, filter_text, how):
     rec["foreground"] = bring_front(hwnd)
     rect = window_rect(hwnd)
     rec["rect"] = rect
+    if not in_front(hwnd):
+        rec["error"] = "the picker is not the foreground window: no keys sent"
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        yield from wait_closed()
+        return rec
     type_text(filter_text)
     yield 1.0
+    if not in_front(hwnd):
+        rec["error"] = "the picker lost the foreground: no more keys sent"
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        yield from wait_closed()
+        return rec
     press(VK_DOWN)
     yield 0.8
     image = grab_screen(rect, os.path.join(OUT, name + "_picker.png"))
     if how == "enter":
+        if not in_front(hwnd):
+            rec["error"] = "the picker lost the foreground: Enter not sent"
+            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+            yield from wait_closed()
+            return rec
         press(VK_RETURN)
     elif how == "use":
         x, y = find_use_button(image, rect)
@@ -332,6 +360,10 @@ def steps(result):
             rect = window_rect(hwnd)
             result["probe"]["rect"] = rect
             grab_screen(rect, os.path.join(OUT, "probe_open.png"))
+            if not in_front(hwnd):
+                user32.PostMessageW(hwnd, 0x0010, 0, 0)
+                result["probe"]["closed"] = yield from wait_closed()
+                return
             type_text(LEVEL[0])
             yield 1.0
             press(VK_DOWN)
