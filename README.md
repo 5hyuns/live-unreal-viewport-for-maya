@@ -1,5 +1,5 @@
 # Live Unreal Viewport for Maya
-[![Maya](https://img.shields.io/badge/Maya-2026-00B4FF?style=flat-square&logo=autodesk)](https://www.autodesk.com/products/maya)
+[![Maya](https://img.shields.io/badge/Maya-2022%20%7C%202024%20%7C%202026-00B4FF?style=flat-square&logo=autodesk)](https://www.autodesk.com/products/maya)
 [![Unreal Engine](https://img.shields.io/badge/Unreal_Engine-5.4-0E1128?style=flat-square&logo=unrealengine&logoColor=white)](https://www.unrealengine.com/)
 [![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square)](#requirements)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
@@ -11,7 +11,7 @@
 
 Keep your rigs, keys and deformers in Maya, and see the shot under the Unreal level's lights and shadows. No FBX export, no waiting for test renders.
 
-Free · MIT license · Windows 10/11 · Maya 2026 · Unreal Engine 5.4
+Free · MIT license · Windows 10/11 · Maya 2022, 2024, 2026 · Unreal Engine 5.4
 
 <img src="docs/images/playblast-astrobot.webp" width="100%" alt="A playblast rendered by Unreal of a robot character dancing on a platform in a desert level; bottom left, the same frames in Viewport 2.0">
 
@@ -136,7 +136,7 @@ Unreal owns the render settings; Maya sends only the scene.
 | | |
 |---|---|
 | System | Windows 10 or 11; Maya and Unreal on the same PC |
-| Maya | 2026, DirectX 11 or OpenGL Core viewport |
+| Maya | 2022, 2024 or 2026, DirectX 11 or OpenGL Core viewport |
 | Unreal Engine | 5.4, installed with the Epic Games Launcher (another install: the installer asks for its folder) |
 | Sent to Unreal | Polygon meshes after any deformer, lights, cameras, GPU caches (Alembic), Engine Actors |
 | Drawn by Maya on top | NURBS, hair, Maya particles, USD, Bifrost and other Maya-only items: shown over the Unreal image, without Unreal lighting or shadows |
@@ -160,7 +160,7 @@ The full guide is [docs/user-guide.md](docs/user-guide.md): install, first conne
 
 | Area | Limit |
 |---|---|
-| Setup | One Maya per Unreal Editor on the same PC (several pairs can run side by side); Windows, Maya 2026 and Unreal Engine 5.4 only |
+| Setup | One Maya per Unreal Editor on the same PC (several pairs can run side by side); Windows, Maya 2022, 2024 and 2026 and Unreal Engine 5.4 only |
 | Content | Polygon meshes, lights, cameras and GPU caches go to Unreal; other Maya items are drawn by Maya only |
 | What stays in Unreal | Maya meshes are not kept as Unreal assets unless you bake them to static meshes; level actors moved from Maya stay where you moved them |
 | Playblasts | Temporal anti-aliasing can shift moving edges by a fraction of a pixel; particle effects are not repeatable between playblasts |
@@ -188,7 +188,14 @@ cmake --build build --config Release
 ctest --test-dir build -C Release
 ```
 
-This builds the Maya plug-in (`liveUnrealViewport.mll`, against the Maya 2026 SDK; set `MAYA_LOCATION` when Maya is not in its default folder) and the protocol tests. The Unreal plugin lives in `ue/LiveUnrealViewportHost/Plugins/LiveUnrealViewport` and builds with the host project in Unreal Engine 5.4. `tools/package.ps1` makes the package folder and `tools/make-installer.ps1` the installer.
+This builds the Maya plug-in (`liveUnrealViewport.mll`, against the Maya 2026 SDK; set `MAYA_LOCATION` when Maya is not in its default folder) and the protocol tests. The plug-in for another Maya version builds in a folder of its own, against that Maya:
+
+```
+cmake -S . -B build/maya2024 -G "Visual Studio 17 2022" -A x64 -DLUV_MAYA_VERSION=2024
+cmake --build build/maya2024 --config Release --target liveUnrealViewport
+```
+
+`tools/package.ps1` builds it for Maya 2022, 2024 and 2026 (each must be installed). The Unreal plugin lives in `ue/LiveUnrealViewportHost/Plugins/LiveUnrealViewport` and builds with the host project in Unreal Engine 5.4. `tools/package.ps1` makes the package folder and `tools/make-installer.ps1` the installer.
 
 ## License
 
