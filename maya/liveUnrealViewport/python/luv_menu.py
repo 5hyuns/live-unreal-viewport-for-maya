@@ -276,9 +276,13 @@ def show_help():
     if not path:
         cmds.warning("Live Unreal Viewport: the user guide was not found next to the plug-in")
         return None
-    from PySide6 import QtCore, QtWidgets
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from shiboken6 import wrapInstance
+    except ImportError:  # Maya 2024 and older: Qt 5
+        from PySide2 import QtCore, QtWidgets
+        from shiboken2 import wrapInstance
     import maya.OpenMayaUI as omui
-    from shiboken6 import wrapInstance
     if not _guide_window:
         parent = wrapInstance(int(omui.MQtUtil.mainWindow()), QtWidgets.QWidget)
         browser = QtWidgets.QTextBrowser(parent)

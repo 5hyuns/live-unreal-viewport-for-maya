@@ -1,3 +1,5 @@
 // Maya start-up script for the GUI checks: runs the Python file named by
-// LUV_GUI_SCRIPT (any tests/gui/*_check.py).
+// LUV_GUI_SCRIPT (any tests/gui/*_check.py), after qt_compat.py, which lets
+// the checks use the PySide6 names in a Maya with Qt 5 as well.
+python("import os; exec(open(os.path.join(os.path.dirname(r'" + getenv("LUV_GUI_SCRIPT") + "'), 'qt_compat.py')).read())");
 python("exec(open(r'" + getenv("LUV_GUI_SCRIPT") + "').read())");

@@ -22,6 +22,7 @@
 #include <maya/MStateManager.h>
 #include <maya/MTextureManager.h>
 #include <maya/MUIDrawManager.h>
+#include <maya/MUiMessage.h>
 
 #include "LuvConnection.h"
 #include "LuvGpuReceive.h"
@@ -65,6 +66,89 @@ std::deque<std::pair<uint64_t, uint64_t>> gSentDraws;
 // sent at (-1 when no longer known).
 uint64_t gShownSeq = 0;
 double gShownMayaFrame = -1.0;
+
+// Color-managed viewing in the live panel on Maya before 2024, which cannot
+// apply its view transform backwards to keep UE's display-ready colors as
+// they are. While a panel shows UE (connected), its color-managed viewing is
+// turned off; it goes back on when the panel draws Maya's own view again
+// (disconnected, or set to another renderer) or the plug-in unloads. A
+// panel's color management is only turned back on when it was turned off
+// here.
+class ColorManagementHold {
+public:
+    // Called on every draw of the live panel.
+    void update([[maybe_unused]] const MString& panel, [[maybe_unused]] const MFrameContext* frame,
+                [[maybe_unused]] bool showsUe) {
+#if MAYA_API_VERSION < 20240000
+        if (panel.length() == 0) return;
+        Entry* entry = find(panel);
+        if (showsUe && frame && frame->getPostEffectEnabled(MFrameContext::kViewColorTransformEnabled)) {
+            if (!entry) {
+                MStatus status;
+                const MCallbackId id =
+                    MUiMessage::add3dViewRenderOverrideChangedCallback(panel, &onOverrideChanged, this, &status);
+                if (!status) return;  // not a model panel
+                entries_.push_back({panel, id, false});
+                entry = &entries_.back();
+            }
+            if (!entry->held) {
+                entry->held = true;
+                setEnabled(panel, false);
+                if (!told_) {
+                    told_ = true;
+                    MGlobal::displayInfo("Live Unreal Viewport: color-managed viewing is off in " + panel +
+                                         " while it shows UE (UE's image is already display-ready); it comes "
+                                         "back when the panel shows Maya's view again.");
+                }
+            }
+        } else if (!showsUe && entry && entry->held) {
+            entry->held = false;
+            setEnabled(panel, true);
+        }
+#endif
+    }
+
+    // The plug-in unloads: panels get their color management back.
+    void releaseAll() {
+        for (Entry& e : entries_) {
+            if (e.held) setEnabled(e.panel, true);
+            if (e.callback) MMessage::removeCallback(e.callback);
+        }
+        entries_.clear();
+    }
+
+private:
+    struct Entry {
+        MString panel;
+        MCallbackId callback = 0;
+        bool held = false;
+    };
+
+    Entry* find(const MString& panel) {
+        for (Entry& e : entries_)
+            if (e.panel == panel) return &e;
+        return nullptr;
+    }
+
+    // Deferred: the panel's state must not change while it draws.
+    static void setEnabled(const MString& panel, bool on) {
+        MGlobal::executeCommandOnIdle("if (`modelEditor -exists \"" + panel + "\"`) modelEditor -edit -cmEnabled " +
+                                      (on ? "true" : "false") + " \"" + panel + "\"");
+    }
+
+    static void onOverrideChanged(const MString& panel, const MString&, const MString& newOverride, void* self) {
+        auto* hold = static_cast<ColorManagementHold*>(self);
+        if (newOverride == MString(LuvRenderOverride::kName)) return;
+        if (Entry* e = hold->find(panel); e && e->held) {
+            e->held = false;
+            setEnabled(panel, true);
+        }
+    }
+
+    std::vector<Entry> entries_;
+    bool told_ = false;
+};
+ColorManagementHold gColorManagementHold;
 
 void rememberSentFrame(uint64_t seq) {
     gSentFrames.emplace_back(seq, MAnimControl::currentTime().value());
@@ -320,10 +404,18 @@ public:
     // shader first maps UE colors through the inverse view transform, so they
     // come out of Maya's transform unchanged. The inverse is sampled into a
     // lookup table, rebuilt whenever the view transform changes.
-    void setViewTransform(const MFrameContext& frame) {
+    // Maya before 2024 cannot apply its view transform backwards: there the
+    // live panel's color-managed viewing is turned off while it shows UE
+    // (ColorManagementHold), and no table is used.
+    void setViewTransform([[maybe_unused]] const MFrameContext& frame) {
+#if MAYA_API_VERSION >= 20240000
         const bool enabled = frame.getPostEffectEnabled(MFrameContext::kViewColorTransformEnabled);
         MString name;
         if (enabled) frame.viewTransformName(name);
+#else
+        const bool enabled = false;
+        const MString name;
+#endif
         if (enabled != lutEnabled_ || name != lutName_) {
             lutEnabled_ = enabled;
             lutName_ = name;
@@ -419,7 +511,8 @@ private:
 
     // Table layout: kLutSize slices of kLutSize x kLutSize side by side, blue
     // picks the slice, red runs across a slice, green down it.
-    void buildLut(const MFrameContext& frame) {
+    void buildLut([[maybe_unused]] const MFrameContext& frame) {
+#if MAYA_API_VERSION >= 20240000
         MRenderer* renderer = MRenderer::theRenderer();
         MTextureManager* textures = renderer ? renderer->getTextureManager() : nullptr;
         if (!textures) return;
@@ -449,6 +542,7 @@ private:
         MString unique;  // unique per build, see updateTexture
         unique.format("luvViewTransformInverse_^1s", MString() + int(++textureSerial_));
         lutTex_ = textures->acquireTexture(unique, desc, data.data(), false);
+#endif
     }
 
     void releaseTextures() {
@@ -840,6 +934,7 @@ LuvRenderOverride::LuvRenderOverride(const MString& name)
 
 LuvRenderOverride::~LuvRenderOverride() {
     if (playblastCallback_) MMessage::removeCallback(playblastCallback_);
+    gColorManagementHold.releaseAll();
     releaseManipTargets();
 }
 
@@ -1159,8 +1254,10 @@ MStatus LuvRenderOverride::setup(const MString& destination) {
                                     " shows it. " + destination +
                                     " draws Maya's own view until that panel is closed, hidden or set to another renderer.");
         }
-    } else if (const MFrameContext* frame = getFrameContext()) {
-        exchangeWithUe(*frame);
+    } else {
+        const MFrameContext* frame = getFrameContext();
+        if (frame) exchangeWithUe(*frame);
+        gColorManagementHold.update(destination, frame, LuvConnection::get().isConnected());
     }
     // Items Maya draws over the UE image without UE lighting; not in
     // playblast images.

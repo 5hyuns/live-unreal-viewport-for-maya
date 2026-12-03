@@ -19,7 +19,7 @@ param(
   [string]$Script = 'alignment_check.py',
   [string]$Level = '/Game/LuvTests/L_AxisTest',
   [string]$Config = 'Release',
-  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [string]$MayaLocation = '',  # Maya 2022, 2024 or 2026 (the default); see tools/maya-version.ps1
   [string]$UnrealLocation = 'C:\Program Files\Epic Games\UE_5.4',
   [string]$UeArgs = '',
   [string]$Tag = '',
@@ -29,10 +29,13 @@ param(
   [switch]$Windowed
 )
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-version.ps1')
+$mayaTarget = Resolve-Maya -MayaLocation $MayaLocation -Repo $repo -Config $Config
 . (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
 $prefsBefore = $null; $prefsOk = $true
 $name = [IO.Path]::GetFileNameWithoutExtension($Script)
 $out = if ($name -eq 'alignment_check') { Join-Path $repo "build\e2e-check\$Device" } else { Join-Path $repo "build\e2e-check\$name-$Device" }
+if ($mayaTarget.Version -ne $LuvDefaultMayaVersion) { $out = "$out-maya$($mayaTarget.Version)" }
 if ($Tag) { $out = "$out-$Tag" }
 New-Item -ItemType Directory -Force $out | Out-Null
 Get-ChildItem $out -Recurse -File | Remove-Item
@@ -55,7 +58,7 @@ try {
     $env:LUV_PLUGIN_PATH = 'liveUnrealViewport'  # found through the module
   } else {
     Remove-Item Env:MAYA_MODULE_PATH -ErrorAction SilentlyContinue
-    $env:LUV_PLUGIN_PATH = Join-Path $repo "build\maya\liveUnrealViewport\$Config\liveUnrealViewport.mll"
+    $env:LUV_PLUGIN_PATH = $mayaTarget.Plugin
   }
   $env:LUV_GUI_OUT = $out
   $env:LUV_EDITOR_PID = "$($ue.Id)"  # other editors may be running
@@ -66,9 +69,9 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
-  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
+  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH -MayaVersion $mayaTarget.Version
   $mel = Join-Path $repo 'maya\liveUnrealViewport\tests\gui\run_gui_script.mel'
-  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $out 'maya.log')`"") -PassThru
+  $maya = Start-Process -FilePath (Join-Path $mayaTarget.Location 'bin\maya.exe') -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $out 'maya.log')`"") -PassThru
   if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; Write-Output 'Maya did not finish within 10 minutes' }
 }
 finally {

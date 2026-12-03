@@ -54,7 +54,8 @@ import level_click_check as L  # noqa: E402
 from luv_time_scene import connect, make_panel  # noqa: E402
 
 OUT = os.environ["LUV_GUI_OUT"]
-RIG_DIR = os.environ.get("LUV_RIG_DIR", r"C:\Program Files\Autodesk\Maya2026\Examples\Animation\Rigs")
+RIG_DIR = os.environ.get("LUV_RIG_DIR") or os.path.join(
+    os.environ.get("MAYA_LOCATION", r"C:\Program Files\Autodesk\Maya2026"), "Examples", "Animation", "Rigs")
 RIG_SET = os.environ.get("LUV_RIG_SET", "one")
 GPU_DEFORMERS = os.environ.get("LUV_RIG_GPU_DEFORMERS", "")
 FIRST, LAST = 1, 120

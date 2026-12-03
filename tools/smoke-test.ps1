@@ -7,11 +7,13 @@
 # Results in build/smoke-test/<device>/. Exit code 0 on a pass.
 param(
   [string]$Device = 'VirtualDeviceDx11',
-  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [string]$MayaLocation = '',  # Maya 2022, 2024 or 2026 (the default); see tools/maya-version.ps1
   [string]$UnrealLocation = 'C:\Program Files\Epic Games\UE_5.4'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-version.ps1')
+$mayaTarget = Resolve-Maya -MayaLocation $MayaLocation -Repo $repo -Config 'Release'
 . (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
 $prefsBefore = $null; $prefsOk = $true
 $dist = Join-Path $repo 'dist'
@@ -57,9 +59,9 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
-  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH
+  $prefsBefore = Enter-MayaSandbox -Root $out -PluginPath $env:LUV_PLUGIN_PATH -MayaVersion $mayaTarget.Version
   $mel = Join-Path $gui 'run_gui_script.mel'
-  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') `
+  $maya = Start-Process -FilePath (Join-Path $mayaTarget.Location 'bin\maya.exe') `
     -ArgumentList @('-script', "`"$mel`"", '-log', "`"$(Join-Path $root 'maya.log')`"") -PassThru
   if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; 'Maya did not finish within 10 minutes' }
 }

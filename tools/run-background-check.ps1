@@ -16,11 +16,13 @@ param(
   [string]$Script = 'background_check.py',
   [string]$Device = 'VirtualDeviceDx11',
   [string]$UeArgs = '',
-  [string]$MayaLocation = 'C:\Program Files\Autodesk\Maya2026',
+  [string]$MayaLocation = '',  # Maya 2022, 2024 or 2026 (the default); see tools/maya-version.ps1
   [string]$UnrealLocation = 'C:\Program Files\Epic Games\UE_5.4'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'maya-version.ps1')
+$mayaTarget = Resolve-Maya -MayaLocation $MayaLocation -Repo $repo -Config 'Release'
 . (Join-Path $PSScriptRoot 'maya-sandbox.ps1')  # Maya with its own preferences folder
 $prefsBefore = $null; $prefsOk = $true
 $root = Join-Path $repo "build\background-check\$Tag"
@@ -56,10 +58,10 @@ try {
   }
 
   foreach ($v in 'MAYA_MODULE_PATH', 'LUV_IPC_SUFFIX') { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
-  $prefsBefore = Enter-MayaSandbox -Root $root  # no installed module auto-loads here
+  $prefsBefore = Enter-MayaSandbox -Root $root -MayaVersion $mayaTarget.Version  # no installed module auto-loads here
   # Loaded by name from the plug-in path: Maya trusts that folder, while a
   # full path outside it stops on Maya's untrusted plug-in question.
-  $env:MAYA_PLUG_IN_PATH = Join-Path $repo 'build\maya\liveUnrealViewport\Release'
+  $env:MAYA_PLUG_IN_PATH = Split-Path -Parent $mayaTarget.Plugin
   $env:LUV_PLUGIN_PATH = 'liveUnrealViewport'
   $env:LUV_EDITOR_PID = "$($ue.Id)"  # other editors may be running
   $env:LUV_GUI_OUT = $out
@@ -69,7 +71,7 @@ try {
   $env:MAYA_DISABLE_CIP = '1'
   $env:MAYA_DISABLE_CER = '1'
   $env:MAYA_DISABLE_ADP = '1'
-  $maya = Start-Process -FilePath (Join-Path $MayaLocation 'bin\maya.exe') `
+  $maya = Start-Process -FilePath (Join-Path $mayaTarget.Location 'bin\maya.exe') `
     -ArgumentList @('-script', "`"$(Join-Path $gui 'run_gui_script.mel')`"", '-log', "`"$(Join-Path $root 'maya.log')`"") -PassThru
   if (-not $maya.WaitForExit(600000)) { Stop-Process -Id $maya.Id -Force; 'Maya did not finish within 10 minutes' }
 }

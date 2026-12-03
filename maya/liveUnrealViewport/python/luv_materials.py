@@ -328,9 +328,16 @@ def MaterialWindow(*args, **kwargs):  # noqa: N802 - built on first use, Qt is n
 
 
 def _window_class():
-    from PySide6 import QtCore, QtGui, QtWidgets
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        from shiboken6 import wrapInstance
+    except ImportError:  # Maya 2024 and older: Qt 5
+        from PySide2 import QtCore, QtGui, QtWidgets
+        from shiboken2 import wrapInstance
     from maya import OpenMayaUI
-    from shiboken6 import wrapInstance
+
+    def drop_point(event):  # Qt 6: position(); Qt 5: pos()
+        return event.position().toPoint() if hasattr(event, "position") else event.pos()
 
     ROLE = QtCore.Qt.UserRole          # a row's shading group (column 0), its namespace (column 1)
     NS_ROLE = QtCore.Qt.UserRole + 1   # a reference row's namespace
@@ -404,14 +411,14 @@ def _window_class():
                         event.acceptProposedAction()
 
                 def dragMoveEvent(self, event):
-                    item = self.itemAt(event.position().toPoint())
+                    item = self.itemAt(drop_point(event))
                     if event.mimeData().hasText() and item is not None and item.data(0, ROLE):
                         event.acceptProposedAction()
                     else:
                         event.ignore()
 
                 def dropEvent(self, event):
-                    item = self.itemAt(event.position().toPoint())
+                    item = self.itemAt(drop_point(event))
                     sg = item.data(0, ROLE) if item is not None else None
                     if sg and event.mimeData().hasText():
                         window._set_manual([sg], event.mimeData().text().strip())
@@ -551,7 +558,7 @@ def _window_class():
                 menu.addAction(path, lambda p=path: self._set_manual([sg], p))
             if menu.isEmpty():
                 menu.addAction("No UE material with a matching name").setEnabled(False)
-            menu.exec(QtGui.QCursor.pos())
+            (getattr(menu, "exec", None) or menu.exec_)(QtGui.QCursor.pos())
 
         def _auto_match_all(self):
             changed = luv_material_sync.auto_match()

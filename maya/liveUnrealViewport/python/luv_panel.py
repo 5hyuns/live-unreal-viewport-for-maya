@@ -6,7 +6,7 @@ the scene's render options.
     luv_panel.show()
 
 LiveModel holds the logic and needs no Qt (Maya standalone tests use it);
-the window is the PySide6 view on top of it.
+the window is the Qt view (PySide6, or PySide2 before Maya 2025) on top of it.
 """
 import maya.cmds as cmds
 
@@ -293,9 +293,13 @@ PILL = {
 
 
 def _window_class():
-    from PySide6 import QtCore, QtWidgets
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from shiboken6 import wrapInstance
+    except ImportError:  # Maya 2024 and older: Qt 5
+        from PySide2 import QtCore, QtWidgets
+        from shiboken2 import wrapInstance
     from maya import OpenMayaUI
-    from shiboken6 import wrapInstance
 
     def maya_main_window():
         ptr = OpenMayaUI.MQtUtil.mainWindow()

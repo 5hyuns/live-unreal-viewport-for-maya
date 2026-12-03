@@ -13,4 +13,8 @@ try:
     code = 0 if result.wasSuccessful() else 1
 finally:
     maya.standalone.uninitialize()
+# os._exit skips Python's clean-up, so the report is flushed first (stderr is
+# block-buffered into a file before Python 3.9, as in Maya 2022's mayapy).
+sys.stdout.flush()
+sys.stderr.flush()
 os._exit(code)

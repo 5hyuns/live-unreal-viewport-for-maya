@@ -308,8 +308,21 @@ constexpr uint32_t kNone = 0xFFFFFFFFu;
 
 uint64_t uvHashOf(const MFnMesh& mesh, int uvs) {
     if (uvs <= 0) return 0;
+#if MAYA_API_VERSION >= 20240000
     const float* uv = mesh.getRawUVs(nullptr);
     return uv ? XXH64(uv, size_t(uvs) * 2 * sizeof(float), 0) : 0;
+#else
+    // Older Maya has no direct view of the UV array: copied out, interleaved
+    // like the direct view, so the hash is the same.
+    MFloatArray u, v;
+    if (mesh.getUVs(u, v) != MS::kSuccess || u.length() != unsigned(uvs) || v.length() != unsigned(uvs)) return 0;
+    std::vector<float> uv(size_t(uvs) * 2);
+    for (unsigned i = 0; i < unsigned(uvs); ++i) {
+        uv[2 * size_t(i)] = u[i];
+        uv[2 * size_t(i) + 1] = v[i];
+    }
+    return XXH64(uv.data(), uv.size() * sizeof(float), 0);
+#endif
 }
 
 float twiceArea(const float* p, uint32_t a, uint32_t b, uint32_t c) {

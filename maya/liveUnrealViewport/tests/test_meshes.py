@@ -195,11 +195,17 @@ class MeshRecords(unittest.TestCase):
         self.assertEqual(len(topo["sections"]), 1)
         slot_id, first, count = topo["sections"][0]
         self.assertEqual((first, count), (0, 36))
-        # initialShadingGroup; Maya's default surface is an openPBR shader.
+        # initialShadingGroup; Maya's default surface is an openPBR shader
+        # (Maya 2024 and older: standardSurface or lambert).
         self.assertEqual(list(r.slots), [slot_id])
         (shader,) = cmds.listConnections("initialShadingGroup.surfaceShader")
-        weight = cmds.getAttr(shader + ".baseWeight")
-        want_color = tuple(c * weight for c in cmds.getAttr(shader + ".baseColor")[0]) + (1.0,)
+        if cmds.attributeQuery("baseColor", node=shader, exists=True):
+            weight_attr = "baseWeight" if cmds.attributeQuery("baseWeight", node=shader, exists=True) else "base"
+            weight = cmds.getAttr(shader + "." + weight_attr)
+            base = cmds.getAttr(shader + ".baseColor")[0]
+        else:
+            weight, base = 1.0, cmds.getAttr(shader + ".color")[0]
+        want_color = tuple(c * weight for c in base) + (1.0,)
         for got, want in zip(r.slots[slot_id], want_color):
             self.assertAlmostEqual(got, want, places=5)
         self.assertEqual(topo["bbox"], (-0.5, -0.5, -0.5, 0.5, 0.5, 0.5))
