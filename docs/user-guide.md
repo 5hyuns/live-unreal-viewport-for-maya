@@ -8,11 +8,11 @@ Requirements: Windows 10/11 (64-bit), Maya 2022, 2024 or 2026, Unreal Engine 5.4
 
 **With the installer (recommended).** Close Maya and Unreal Editor and run `LiveUnrealViewport-Setup.exe`. It installs both parts at once and asks for administrator rights to write to the engine folder and to Program Files:
 
-- the UE plugin into the engine, `<UE 5.4>/Engine/Plugins/Marketplace/LiveUnrealViewport`, enabled in every project (in *Edit > Plugins* it is listed as *Live Unreal Viewport*);
+- the UE plugin into the engine, `<UE 5.4>/Engine/Plugins/Marketplace/LiveUnrealViewport`, enabled in every project (in *Edit > Plugins* it is listed as *Live Unreal Viewport*); when UE 5.4 is installed in more than one folder, into each of them;
 - the Maya module into `Documents/maya/modules` (or the `modules` folder under `MAYA_APP_DIR` when that is set; `LiveUnrealViewport.mod` and the `LiveUnrealViewport/` folder), set to load when Maya starts (in each of Maya 2022, 2024 and 2026 installed on the computer; the module holds a plug-in for each version, and Maya loads its own);
 - this guide and the third-party notices into `C:/Program Files/Live Unreal Viewport`.
 
-UE 5.4 is found through the Epic Games Launcher; when it is not found, the installer asks for its folder. Running the installer again replaces the installed version. To remove both parts, use *Settings > Apps > Installed apps > Live Unreal Viewport > Uninstall*. A project that has its own copy of the plugin in its `Plugins/` folder uses that copy instead of the installed one; the installer lists such projects under `Documents/Unreal Projects`. The Maya and UE parts must come from the same installer: parts of different versions cannot connect: such an editor is not listed in the Live Panel, and *Start Live* says that its plugin is another version.
+UE 5.4 is found through the Epic Games Launcher; when it is not found, the installer asks for its folder. Running the installer again replaces the installed version. To remove both parts, use *Settings > Apps > Installed apps > Live Unreal Viewport > Uninstall*. A project that has its own copy of the plugin in its `Plugins/` folder uses that copy instead of the installed one; the installer lists such projects (under `Documents/Unreal Projects` and among the editor's recent projects). A project that has turned the plugin off in *Edit > Plugins* opens without it; the installer lists such projects and offers to turn the plugin back on in them. The Maya and UE parts must come from the same installer: parts of different versions cannot connect: such an editor is not listed in the Live Panel, and *Start Live* says that its plugin is another version.
 
 Start Maya: the **Live Unreal** menu appears in the main menu bar. The UE plugin only waits for Maya and changes nothing until Maya connects.
 
@@ -156,7 +156,7 @@ Typed in UE's console (or passed with `-ExecCmds="..."` on the editor's command 
 
 ## 11. Troubleshooting
 
-- **"No Unreal Editor is running" / "the Live Unreal Viewport plugin is not loaded in it":** start UE 5.4 with the project, or enable the plugin in *Edit > Plugins* and restart the editor, then press *Start Live* again.
+- **"No Unreal Editor is running" / "the Live Unreal Viewport plugin is not loaded in it":** start UE 5.4 with the project, or enable the plugin in *Edit > Plugins* and restart the editor, then press *Start Live* again. When *Edit > Plugins* does not list *Live Unreal Viewport*, the editor comes from a UE 5.4 folder the plugin is not installed in: run the installer again; it installs into every UE 5.4 the Epic Games Launcher knows.
 - **"a Live Unreal Viewport plugin of another version":** the Maya and UE parts come from different packages. Run the installer again; a project with its own copy in `Plugins/` uses that copy, so remove or update it.
 - The message names both protocol numbers (for example *protocol 1, this Maya plug-in uses 2*). UE's Output Log shows the plugin's version when it loads: *Live Unreal Viewport loaded (protocol 2.12)*.
 - **"the UE plug-in of this editor does not save levels for Maya":** the UE plugin is older than the Maya plug-in. Save the level in UE, or run the installer again.

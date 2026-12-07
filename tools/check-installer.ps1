@@ -1,9 +1,11 @@
 # Checks the installer (tools/make-installer.ps1) in a sandbox, without
 # touching the real engine, Maya preferences or the installed apps list:
 #  1. extracts build/installer/LiveUnrealViewport-Setup.exe
-#  2. runs its install.ps1 into sandbox folders (a stand-in engine folder, a
-#     Maya user folder that already has a plug-in preference, an install
-#     folder), then once more as an upgrade, and checks the files
+#  2. runs its install.ps1 into sandbox folders (two stand-in engine folders,
+#     a Maya user folder that already has a plug-in preference, an install
+#     folder, UE projects that turn the plugin off: one in the projects
+#     folder, one only in the editor's recent projects), then once more as an
+#     upgrade that turns the plugin on in those projects, and checks the files
 #  3. opens a blank UE project that takes the installed plugin from the
 #     stand-in engine's Marketplace folder (AdditionalPluginDirectories) and
 #     starts Maya with MAYA_APP_DIR set to the sandbox and nothing else:
@@ -27,6 +29,9 @@ if (-not (Test-Path $setup)) { throw "no installer (run tools/make-installer.ps1
 $root = Join-Path $repo 'build\installer-check'
 $extract = Join-Path $root 'extract'
 $engine = Join-Path $root 'UE'
+$engine2 = Join-Path $root 'UE second'
+$projects = Join-Path $root 'projects'
+$recent = Join-Path $root 'EditorSettings.ini'
 $mayaApp = Join-Path $root 'mayaapp'
 $prog = Join-Path $root 'prog'
 $proj = Join-Path $root 'LuvInstalled'
@@ -38,7 +43,16 @@ Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
 # the Maya that runs the check keeps a preference of its own as well.
 $checkVersion = $mayaTarget.Version
 $installedMaya = @($LuvMayaVersions | Where-Object { Test-Path (Join-Path (Get-MayaLocation $_) 'bin\maya.exe') })
-New-Item -ItemType Directory -Force $extract, $engine, "$mayaApp\$checkVersion\prefs", $prog, $out | Out-Null
+New-Item -ItemType Directory -Force $extract, $engine, $engine2, "$mayaApp\$checkVersion\prefs", $prog, $out | Out-Null
+# Projects that turn the plugin off, written as the editor writes them (tabs, CRLF, no BOM).
+$offText = (@('{', "`t`"FileVersion`": 3,", "`t`"EngineAssociation`": `"5.4`",", "`t`"Plugins`": [",
+  "`t`t{", "`t`t`t`"Name`": `"ModelingToolsEditorMode`",", "`t`t`t`"Enabled`": false", "`t`t},",
+  "`t`t{", "`t`t`t`"Name`": `"LiveUnrealViewport`",", "`t`t`t`"Enabled`": false", "`t`t}", "`t]", '}') -join "`r`n")
+$onText = $offText.Replace("`"LiveUnrealViewport`",`r`n`t`t`t`"Enabled`": false", "`"LiveUnrealViewport`",`r`n`t`t`t`"Enabled`": true")
+$offProjects = @((Join-Path $projects 'OffHere\OffHere.uproject'), (Join-Path $root 'elsewhere\OffRecent\OffRecent.uproject'))
+foreach ($f in $offProjects) { New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; [IO.File]::WriteAllText($f, $offText) }
+Set-Content $recent @('[/Script/UnrealEd.EditorSettings]',
+  "RecentlyOpenedProjectFiles=(ProjectName=`"$($offProjects[1].Replace('\', '/'))`",LastOpenTime=2026.12.07-00.00.00)") -Encoding ascii
 $otherPref = 'evalDeferred("autoLoadPlugin(\"\", \"modelingToolkit\", \"modelingToolkit\")");'
 Set-Content "$mayaApp\$checkVersion\prefs\pluginPrefs.mel" @("//Maya Preference $checkVersion (Release 1)", '//', '//', $otherPref) -Encoding ascii
 function Get-Prefs([string]$version) { $f = "$mayaApp\$version\prefs\pluginPrefs.mel"; if (Test-Path $f) { @(Get-Content $f) } else { @() } }
@@ -50,16 +64,22 @@ $p = Start-Process $setup -ArgumentList @('/Q', "/T:$extract", '/C') -Wait -Pass
 Check 'setup extracts install.ps1 and payload.zip' (($p.ExitCode -eq 0) -and (Test-Path "$extract\install.ps1") -and (Test-Path "$extract\payload.zip"))
 
 $installArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$extract\install.ps1", '-Quiet', '-NoRegister',
-  '-EngineDir', $engine, '-MayaAppDir', $mayaApp, '-InstallDir', $prog)
+  '-EngineDir', "$engine;$engine2", '-MayaAppDir', $mayaApp, '-InstallDir', $prog, '-ProjectsDir', $projects, '-RecentProjects', $recent)
 & powershell.exe @installArgs | Out-File (Join-Path $root 'install1.log')
 Check 'install exit code 0' ($LASTEXITCODE -eq 0)
-& powershell.exe @installArgs | Out-File (Join-Path $root 'install2.log')
+Check 'quiet install leaves the projects alone' (-not ($offProjects | Where-Object { [IO.File]::ReadAllText($_) -cne $offText }))
+& powershell.exe @installArgs -EnableInProjects | Out-File (Join-Path $root 'install2.log')
 Check 'reinstall exit code 0' ($LASTEXITCODE -eq 0)
+foreach ($f in $offProjects) {
+  Check "plugin turned on in $(Split-Path -Leaf $f), the rest kept" ([IO.File]::ReadAllText($f) -ceq $onText)
+}
 
 $plugin = Join-Path $engine 'Engine\Plugins\Marketplace\LiveUnrealViewport'
 $module = Join-Path $mayaApp 'modules\LiveUnrealViewport'
 $prefs = Get-Prefs $checkVersion
+$plugin2 = Join-Path $engine2 'Engine\Plugins\Marketplace\LiveUnrealViewport'
 Check 'UE plugin installed' (Test-Path "$plugin\Binaries\Win64\UnrealEditor-LiveUnrealViewportEditor.dll")
+Check 'UE plugin installed in the second engine' (Test-Path "$plugin2\Binaries\Win64\UnrealEditor-LiveUnrealViewportEditor.dll")
 Check 'UE plugin enabled by default' ((Get-Content "$plugin\LiveUnrealViewport.uplugin" -Raw | ConvertFrom-Json).EnabledByDefault -eq $true)
 Check 'Maya module installed' (Test-Path "$mayaApp\modules\LiveUnrealViewport.mod")
 foreach ($ver in $LuvMayaVersions) {
@@ -127,7 +147,7 @@ Start-Sleep -Seconds 2  # Maya and UE release the files
 Check 'uninstall exit code 0' ($LASTEXITCODE -eq 0)
 Start-Sleep -Seconds 5  # the install folder goes after the script exits
 $prefs = Get-Prefs $checkVersion
-Check 'UE plugin removed' (-not (Test-Path $plugin))
+Check 'UE plugin removed' (-not (Test-Path $plugin) -and -not (Test-Path $plugin2))
 Check 'Maya module removed' (-not (Test-Path $module) -and -not (Test-Path "$mayaApp\modules\LiveUnrealViewport.mod"))
 foreach ($ver in $installedMaya) {
   Check "auto-load preference removed in Maya $ver" (-not (Get-Prefs $ver | Where-Object { $_ -match '\\"liveUnrealViewport\\"' }))
